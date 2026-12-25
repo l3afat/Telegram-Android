@@ -12196,10 +12196,10 @@
     <string name="FeedFilterReposts">Скрывать репосты</string>
     <string name="FeedFilterRepostsInfo">Посты, пересланные из других каналов, не попадут в ленту.</string>
     <string name="FeedFilterLinks">Скрывать посты со ссылками</string>
-    <string name="FeedFilterLinksInfo">Посты, в которых слишком много ссылок, не попадут в ленту.</string>
+    <string name="FeedFilterLinksInfo">Посты, в которых слишком много ссылок, не попадут в ленту. Пост, в котором нет ничего, кроме ссылок, скрывается при любом их количестве.</string>
     <string name="FeedFilterLinksValue">допустимо ссылок: %1$d</string>
     <string name="FeedFilterLinksCount">Сколько ссылок допустимо</string>
-    <string name="FeedFilterLinksCountInfo">Пост скрывается, если ссылок в нём больше. Считаются обычные ссылки, ссылки в тексте, упоминания через @ и кнопки под постом.</string>
+    <string name="FeedFilterLinksCountInfo">Пост скрывается, если ссылок в нём больше. Считаются обычные ссылки, ссылки в тексте, упоминания через @ и кнопки под постом. Ссылки на тот же канал, где вышел пост, не считаются.</string>
     <string name="FeedFilterSites">Разрешённые сайты</string>
     <string name="FeedFilterAddSite">Добавить сайт</string>
     <string name="FeedFilterSitesInfo">Ссылки на эти сайты не считаются. Нажмите на сайт, чтобы убрать его из списка.</string>
@@ -12210,5 +12210,16 @@
     <string name="FeedFilterAddWord">Добавить слово или фразу</string>
     <string name="FeedFilterWordHint">Слово или фраза</string>
     <string name="FeedFilterWordsListInfo">Слово ищется только целиком, другие его формы нужно добавить отдельно. Большие и маленькие буквы не различаются. Нажмите на слово, чтобы убрать его из списка.</string>
+    <string name="FeedFilterMedia">Только медиа</string>
+    <string name="FeedFilterMediaInfo">В ленте останутся только посты с отмеченными видами медиа. Подпись к ним не мешает. Остальные посты будут скрыты.</string>
+    <string name="FeedMediaPhotos">Картинки</string>
+    <string name="FeedMediaVideos">Видео</string>
+    <string name="FeedMediaGifs">GIF</string>
+    <string name="FeedMediaVoice">Голосовые сообщения</string>
+    <string name="FeedMediaRound">Видеосообщения</string>
+    <string name="FeedMediaMusic">Музыка</string>
+    <string name="FeedMediaFiles">Файлы</string>
+    <string name="FeedMediaStickers">Стикеры</string>
+    <string name="FeedMediaPolls">Опросы</string>
     <string name="FeedFilterExceptionsInfo">На эти каналы фильтр не действует.</string>
 </resources>

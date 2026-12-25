@@ -15,6 +15,7 @@ import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -61,14 +62,21 @@ import org.telegram.ui.Components.Bulletin;
 import org.telegram.ui.Components.ChatAvatarContainer;
 import org.telegram.ui.Components.CubicBezierInterpolator;
 import org.telegram.ui.Components.FilterTabsView;
+import org.telegram.ui.Components.ForegroundDetector;
 import org.telegram.ui.Components.FragmentFloatingButton;
 import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RadialProgressView;
+import org.telegram.ui.Components.blur3.BlurredBackgroundDrawableViewFactory;
+import org.telegram.ui.Components.blur3.DownscaleScrollableNoiseSuppressor;
 import org.telegram.ui.Components.blur3.drawable.BlurredBackgroundDrawable;
 import org.telegram.ui.Components.blur3.drawable.color.impl.BlurredBackgroundProviderImpl;
 import org.telegram.ui.Stories.recorder.ButtonWithCounterView;
 import org.telegram.utils.glass.BaseFragmentSimpleGlass;
+import org.telegram.utils.glass.GlassEngine;
+import org.telegram.utils.glass.positions.GlassPositionsArray;
+import org.telegram.utils.glass.source.GlassSourceColor;
+import org.telegram.utils.glass.source.GlassSourceCrossfade;
 import org.telegram.utils.glass.source.GlassSourceRenderNode;
 
 import java.util.ArrayList;
@@ -76,6 +84,7 @@ import java.util.HashSet;
 
 import me.vkryl.android.animator.BoolAnimator;
 import me.vkryl.android.animator.FactorAnimator;
+import me.vkryl.core.BitwiseUtils;
 
 /**
  * The "Feed" page of the main screen: the header, the tabs with the folders of the feed and the search. The posts of the
@@ -152,6 +161,9 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
         getNotificationCenter().addWeakObserver(this, NotificationCenter.feedUnreadUpdated);
         getNotificationCenter().addWeakObserver(this, NotificationCenter.dialogsNeedReload);
         getNotificationCenter().addWeakObserver(this, NotificationCenter.didUpdateConnectionState);
+        if (ForegroundDetector.getInstance() != null) {
+            ForegroundDetector.getInstance().addListener(foregroundListener);
+        }
         return super.onFragmentCreate();
     }
 
@@ -162,6 +174,9 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
         getNotificationCenter().removeObserver(this, NotificationCenter.feedUnreadUpdated);
         getNotificationCenter().removeObserver(this, NotificationCenter.dialogsNeedReload);
         getNotificationCenter().removeObserver(this, NotificationCenter.didUpdateConnectionState);
+        if (ForegroundDetector.getInstance() != null) {
+            ForegroundDetector.getInstance().removeListener(foregroundListener);
+        }
         closePages();
         Bulletin.removeDelegate(this);
         super.onFragmentDestroy();
@@ -203,8 +218,6 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
 
         pagesLayout = new FrameLayout(context);
         root.addView(pagesLayout, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
-        getBaseSimpleGlass().setViews(root, null, resourceProvider);
-        getBaseSimpleGlass().setCapture(this::captureContent);
         createTabs(context);
         createHeader(context);
 
@@ -279,9 +292,8 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
         doneItem = menu.addItem(ITEM_DONE, LocaleController.getString(R.string.Done).toUpperCase());
         doneItem.setVisibility(View.GONE);
 
-        final BaseFragmentSimpleGlass glass = getBaseSimpleGlass();
-        actionBar.setupGlass(glass.factory, BlurredBackgroundProviderImpl.topPanelChatActivity(resourceProvider));
-        actionBar.setMenuGlass(glass.menuFactory, glass.menuGlassSource);
+        actionBar.setupGlass(glassFactory, BlurredBackgroundProviderImpl.topPanelChatActivity(resourceProvider));
+        actionBar.setMenuGlass(menuGlassFactory, menuGlassSource);
         actionBar.setMenuRise(dp(8));
 
         AndroidUtilities.removeFromParent(actionBar);
@@ -454,14 +466,105 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
         canvas.restore();
     }
 
+    // the glass over the posts, the same as in a chat and in the list of chats
+
+    private final @Nullable DownscaleScrollableNoiseSuppressor glassCapture;
+    private final @Nullable GlassSourceRenderNode glassSource;
+    private final @Nullable GlassSourceRenderNode frostedGlassSource;
+    private final @Nullable GlassSourceCrossfade menuGlassSource;
+    private final BlurredBackgroundDrawableViewFactory glassFactory;
+    private final BlurredBackgroundDrawableViewFactory menuGlassFactory;
+
+    private final ArrayList<RectF> glassPositions = new ArrayList<>();
+    private final RectF headerGlassPosition = new RectF();
+    private final RectF mainTabsGlassPosition = new RectF();
+    /** The tabs of the main screen, in the coordinates of this one. */
+    private final RectF mainTabsPosition = new RectF();
+    private @Nullable Runnable onGlassCaptured;
+
+    public FeedActivity() {
+        final GlassSourceColor colorSource = glassEngine.createThemedColorSource(() -> getThemedColor(Theme.key_windowBackgroundWhite));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            glassCapture = new DownscaleScrollableNoiseSuppressor();
+            glassEngine.addNoiseSuppressor(glassCapture);
+
+            glassSource = new GlassSourceRenderNode(colorSource);
+            glassSource.setUnderSource(colorSource);
+            glassSource.setScrollableNoiseSuppressor(glassCapture, DownscaleScrollableNoiseSuppressor.DRAW_GLASS);
+
+            frostedGlassSource = new GlassSourceRenderNode(colorSource);
+            frostedGlassSource.setUnderSource(colorSource);
+            frostedGlassSource.setScrollableNoiseSuppressor(glassCapture, DownscaleScrollableNoiseSuppressor.DRAW_FROSTED_GLASS);
+
+            menuGlassSource = new GlassSourceCrossfade(glassSource, frostedGlassSource);
+            glassFactory = new BlurredBackgroundDrawableViewFactory(glassSource, frostedGlassSource, colorSource);
+            menuGlassFactory = new BlurredBackgroundDrawableViewFactory(menuGlassSource, frostedGlassSource, colorSource);
+        } else {
+            glassCapture = null;
+            glassSource = null;
+            frostedGlassSource = null;
+            menuGlassSource = null;
+            glassFactory = new BlurredBackgroundDrawableViewFactory(colorSource);
+            menuGlassFactory = glassFactory;
+        }
+        glassFactory.setLiquidGlassEffectAllowed(true);
+        glassFactory.setGlassEngine(glassEngine);
+        menuGlassFactory.setLiquidGlassEffectAllowed(true);
+        menuGlassFactory.setGlassEngine(glassEngine);
+        glassEngine.setGlassInvalidationListener(this::invalidateGlass);
+        glassPositions.add(headerGlassPosition);
+        glassPositions.add(mainTabsGlassPosition);
+    }
+
+    private static boolean isBlurEnabled() {
+        return GlassEngine.getCurrentGlassSettings().isBlurEnabled;
+    }
+
+    private void invalidateGlass(int flags) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || glassCapture == null || root == null || !isBlurEnabled()) {
+            return;
+        }
+        if (BitwiseUtils.hasFlag(flags, GlassEngine.FLAG_INVALIDATED_POSITIONS)) {
+            final float outset = dp(48);
+            final float top = getChat() != null ? Math.min(0, getChat().getChatListView().getY()) : 0;
+            headerGlassPosition.set(0, top, root.getWidth(), 0);
+            final GlassPositionsArray visible = glassEngine.getAllVisibleDrawablesWithDisplayListPositionsMerged();
+            for (int i = 0; i < visible.size(); i++) {
+                if (visible.get(i).bottom < mainTabsPosition.top || mainTabsPosition.isEmpty()) {
+                    headerGlassPosition.bottom = Math.max(headerGlassPosition.bottom, Math.min(root.getHeight(), visible.get(i).bottom + outset));
+                }
+            }
+            mainTabsGlassPosition.set(mainTabsPosition);
+            if (!mainTabsPosition.isEmpty()) {
+                mainTabsGlassPosition.inset(0, -outset);
+            }
+            glassCapture.setupRenderNodes(glassPositions, mainTabsPosition.isEmpty() ? 1 : 2);
+        }
+        glassCapture.invalidateResultRenderNodes(this::captureContent, root.getWidth(), root.getHeight());
+        if (onGlassCaptured != null) {
+            onGlassCaptured.run();
+        }
+    }
+
+    @Override
+    public void setParentGlass(@Nullable RectF position, @Nullable Runnable onCaptured) {
+        if (position != null) {
+            mainTabsPosition.set(position);
+        } else {
+            mainTabsPosition.setEmpty();
+        }
+        onGlassCaptured = onCaptured;
+        glassEngine.setExternalCapturePosition(position);
+    }
+
     @Override
     public GlassSourceRenderNode getGlassSource() {
-        return getBaseSimpleGlass().getGlassSource();
+        return isBlurEnabled() ? glassSource : null;
     }
 
     @Override
     public GlassSourceRenderNode getFrostedGlassSource() {
-        return getBaseSimpleGlass().getFrostedGlassSource();
+        return isBlurEnabled() ? frostedGlassSource : null;
     }
 
     // the folders
@@ -552,7 +655,7 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
                 return !isSearching() && actionModeFactor == 0;
             }
         });
-        final BlurredBackgroundDrawable background = getBaseSimpleGlass().factory.create(tabsView, BlurredBackgroundProviderImpl.topPanelChatActivity(resourceProvider));
+        final BlurredBackgroundDrawable background = glassFactory.create(tabsView, BlurredBackgroundProviderImpl.topPanelChatActivity(resourceProvider));
         background.setRadius(dp(18));
         background.setPadding(dp(6.666f));
         tabsView.setPadding(0, dp(7), 0, dp(7));
@@ -765,6 +868,7 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
         chat.setFeedTabsHeight(dp(TABS_FEED_HEIGHT_DP));
         chat.openFeedInstantly();
         glassEngine.addScrolledView(chat.getChatListView());
+        chat.setFeedScrollListener(glassEngine::invalidate);
         dispatchInsets(page);
     }
 
@@ -828,6 +932,24 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
         }
     }
 
+    private void closeCachedPages() {
+        for (int i = 0; i < cachedPages.size(); i++) {
+            closePage(cachedPages.get(i));
+        }
+        cachedPages.clear();
+    }
+
+    /** In the background the other folders would go on handling everything new. They open again on the same place. */
+    private final ForegroundDetector.Listener foregroundListener = new ForegroundDetector.Listener() {
+        @Override
+        public void onBecameForeground() {}
+
+        @Override
+        public void onBecameBackground() {
+            closeCachedPages();
+        }
+    };
+
     private void closePages() {
         if (root != null) {
             root.stopPaging();
@@ -836,10 +958,7 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
             closePage(page);
             page = null;
         }
-        for (int i = 0; i < cachedPages.size(); i++) {
-            closePage(cachedPages.get(i));
-        }
-        cachedPages.clear();
+        closeCachedPages();
     }
 
     @Nullable

@@ -16,6 +16,7 @@ import org.telegram.tgnet.SerializedData;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.Components.AvatarDrawable;
 import org.telegram.ui.Components.BackupImageView;
+import org.telegram.ui.Components.ForegroundDetector;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -132,6 +133,7 @@ public class FeedController extends BaseController implements NotificationCenter
     private final FeedFilters filters = new FeedFilters(this);
     /** Folder's id to the name of the file in {@link #getPhotosDir}. */
     private final SparseArray<String> photos = new SparseArray<>();
+    private final LongSparseArray<Integer> topMessageIds = new LongSparseArray<>();
     private int openedFolderId;
     private final HashSet<Long> requestedDialogs = new HashSet<>();
 
@@ -147,6 +149,17 @@ public class FeedController extends BaseController implements NotificationCenter
             getNotificationCenter().addObserver(this, NotificationCenter.loadingMessagesFailed);
             loadChats();
             reconcile();
+            if (ForegroundDetector.getInstance() != null) {
+                ForegroundDetector.getInstance().addListener(new ForegroundDetector.Listener() {
+                    @Override
+                    public void onBecameForeground() {
+                        checkFilters();
+                    }
+
+                    @Override
+                    public void onBecameBackground() {}
+                });
+            }
         });
     }
 
@@ -288,6 +301,7 @@ public class FeedController extends BaseController implements NotificationCenter
             folders.clear();
             channels.clear();
             positions.clear();
+            topMessageIds.clear();
             requestedDialogs.clear();
             filters.clear();
             openedFolderId = 0;
@@ -737,9 +751,14 @@ public class FeedController extends BaseController implements NotificationCenter
         getNotificationCenter().postNotificationName(NotificationCenter.feedUnreadUpdated);
     }
 
-    int getTopMessageId(long dialogId) {
+    public int getTopMessageId(long dialogId) {
         final TLRPC.Dialog dialog = getMessagesController().dialogs_dict.get(dialogId);
-        return dialog != null ? dialog.top_message : 0;
+        return Math.max(dialog != null ? dialog.top_message : 0, topMessageIds.get(dialogId, 0));
+    }
+
+    /** A channel's history was replaced by a newer one: the chat list learns about its last post a little later than the feed. */
+    public void setTopMessageId(long dialogId, int messageId) {
+        topMessageIds.put(dialogId, messageId);
     }
 
     private void checkFiltersAgain() {
@@ -781,8 +800,8 @@ public class FeedController extends BaseController implements NotificationCenter
     private FilterCheck filterCheck;
 
     private void checkFilters() {
-        if (filterCheck != null) {
-            return;
+        if (filterCheck != null || channels.isEmpty() || ForegroundDetector.getInstance() != null && ForegroundDetector.getInstance().isBackground()) {
+            return; // nobody sees the counters in the background: the posts are looked through on return
         }
         for (int i = 0; i < channels.size(); i++) {
             final Channel channel = channels.valueAt(i);

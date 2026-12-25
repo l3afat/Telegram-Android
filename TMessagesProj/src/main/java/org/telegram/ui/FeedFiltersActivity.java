@@ -5,16 +5,24 @@ import static org.telegram.messenger.LocaleController.formatPluralString;
 import static org.telegram.messenger.LocaleController.formatString;
 import static org.telegram.messenger.LocaleController.getString;
 
+import android.annotation.SuppressLint;
 import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.drawable.Drawable;
+import android.os.Bundle;
 import android.text.InputType;
+import android.text.TextPaint;
 import android.text.TextUtils;
 import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.inputmethod.EditorInfo;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 
 import org.telegram.messenger.AndroidUtilities;
@@ -32,13 +40,16 @@ import org.telegram.ui.Components.CombinedDrawable;
 import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
+import org.telegram.ui.Components.SeekBarView;
 import org.telegram.ui.Components.AlertsCreator.ThemedCursorEditText;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalFragment;
+import org.telegram.ui.Components.UniversalRecyclerView;
 import org.telegram.ui.web.WebBrowserSettings;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 
 /**
  * Filters of the feed: all of them ({@link #ofFeed}), those of a folder ({@link #ofFolder}), or one filter with its settings.
@@ -53,12 +64,20 @@ public class FeedFiltersActivity extends UniversalFragment {
     private static final int ID_ADD_EXCEPTIONS = 3;
     private static final int ID_ADD_TEXT = 4;
     private static final int ID_WORD = 5;
+    private static final int ID_MEDIA = 6;
     private static final int ID_FILTER = 10;
+    private static final int ID_MEDIA_KIND = 20;
     private static final int ID_FOLDER = 100;
 
     private final int folderId;
     private final int type;
     private Drawable addIcon;
+    private boolean mediaCollapsed;
+
+    private static final int[] MEDIA_NAMES = {
+        R.string.FeedMediaPhotos, R.string.FeedMediaVideos, R.string.FeedMediaGifs, R.string.FeedMediaVoice, R.string.FeedMediaRound,
+        R.string.FeedMediaMusic, R.string.FeedMediaFiles, R.string.FeedMediaStickers, R.string.FeedMediaPolls
+    };
 
     public static FeedFiltersActivity ofFeed() {
         return new FeedFiltersActivity(FeedFilters.COMMON, TYPE_LIST);
@@ -143,6 +162,8 @@ public class FeedFiltersActivity extends UniversalFragment {
                 return R.string.FeedFilterReposts;
             case FeedFilters.LINKS:
                 return R.string.FeedFilterLinks;
+            case FeedFilters.MEDIA:
+                return R.string.FeedFilterMedia;
             default:
                 return R.string.FeedFilterWords;
         }
@@ -154,6 +175,8 @@ public class FeedFiltersActivity extends UniversalFragment {
                 return R.string.FeedFilterRepostsInfo;
             case FeedFilters.LINKS:
                 return R.string.FeedFilterLinksInfo;
+            case FeedFilters.MEDIA:
+                return R.string.FeedFilterMediaInfo;
             default:
                 return R.string.FeedFilterWordsInfo;
         }
@@ -197,6 +220,8 @@ public class FeedFiltersActivity extends UniversalFragment {
                 info.append(", ").append(formatString(R.string.FeedFilterLinksValue, rule.maxLinks));
             } else if (i == FeedFilters.WORDS) {
                 info.append(", ").append(formatString(R.string.FeedFilterWordsValue, rule.list.size()));
+            } else if (i == FeedFilters.MEDIA && rule.enabled) {
+                info.append(", ").append(getMediaCount(rule));
             }
             if (!rule.exceptions.isEmpty()) {
                 info.append(", ").append(formatPluralString("Exception", rule.exceptions.size()));
@@ -207,12 +232,28 @@ public class FeedFiltersActivity extends UniversalFragment {
 
     private void fillFilter(ArrayList<UItem> items) {
         final FeedFilters.Rule rule = getRule();
-        items.add(UItem.asCheck(ID_ENABLED, getString(getFilterName(type))).setChecked(rule.enabled));
+        if (type == FeedFilters.MEDIA) {
+            // the row of the rights of an administrator
+            items.add(UItem.asExpandableSwitch(ID_MEDIA, getString(getFilterName(type)), getMediaCount(rule))
+                .setChecked(rule.enabled)
+                .setCollapsed(mediaCollapsed)
+                .setClickCallback(v -> {
+                    if (!getRule().enabled) {
+                        mediaCollapsed = false;
+                    }
+                    edit(r -> r.enabled = !r.enabled);
+                }));
+            for (int i = 0; i < MEDIA_NAMES.length && !mediaCollapsed; i++) {
+                items.add(UItem.asRoundCheckbox(ID_MEDIA_KIND + i, getString(MEDIA_NAMES[i])).setChecked(rule.enabled && (rule.media & 1 << i) != 0).pad());
+            }
+        } else {
+            items.add(UItem.asCheck(ID_ENABLED, getString(getFilterName(type))).setChecked(rule.enabled));
+        }
         items.add(UItem.asShadow(getString(getFilterInfo(type))));
 
         if (type == FeedFilters.LINKS) {
             items.add(UItem.asHeader(getString(R.string.FeedFilterLinksCount)));
-            items.add(UItem.asIntSlideView(1, 0, rule.maxLinks, FeedFilters.MAX_LINKS_LIMIT, value -> Integer.toString(value), value -> {
+            items.add(SliderCell.Factory.as(rule.maxLinks, FeedFilters.MAX_LINKS_LIMIT, value -> {
                 if (getRule().maxLinks != value) {
                     getFilters().edit(folderId, type, r -> r.maxLinks = value);
                 }
@@ -242,6 +283,25 @@ public class FeedFiltersActivity extends UniversalFragment {
         items.add(UItem.asShadow(getString(R.string.FeedFilterExceptionsInfo)));
     }
 
+    private static String getMediaCount(FeedFilters.Rule rule) {
+        return (rule.enabled ? Integer.bitCount(rule.media) : 0) + "/" + MEDIA_NAMES.length;
+    }
+
+    private void switchMediaKind(int kind) {
+        edit(rule -> {
+            if (!rule.enabled) {
+                rule.enabled = true;
+                rule.media = kind;
+            } else if (rule.media == kind) {
+                // the last one: the filter goes off, and has them all when it is turned on again
+                rule.enabled = false;
+                rule.media = FeedFilters.MEDIA_ALL;
+            } else {
+                rule.media ^= kind;
+            }
+        });
+    }
+
     // clicks
 
     @Override
@@ -251,6 +311,11 @@ public class FeedFiltersActivity extends UniversalFragment {
             listView.adapter.update(true);
         } else if (item.id == ID_ENABLED) {
             edit(rule -> rule.enabled = !rule.enabled);
+        } else if (item.id == ID_MEDIA) {
+            mediaCollapsed = !mediaCollapsed;
+            listView.adapter.update(true);
+        } else if (item.id >= ID_MEDIA_KIND && item.id < ID_MEDIA_KIND + MEDIA_NAMES.length) {
+            switchMediaKind(1 << (item.id - ID_MEDIA_KIND));
         } else if (item.id == ID_ADD_EXCEPTIONS) {
             chooseExceptions();
         } else if (item.id == ID_ADD_TEXT) {
@@ -282,6 +347,127 @@ public class FeedFiltersActivity extends UniversalFragment {
     @Override
     protected boolean onLongClick(UItem item, View view, int position, float x, float y) {
         return false;
+    }
+
+    /** The slider of the message corners from the settings of the chats: the value is on the right. */
+    @SuppressLint("ViewConstructor")
+    private static class SliderCell extends FrameLayout implements Theme.Colorable {
+        private final SeekBarView seekBar;
+        private final TextPaint textPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+        private final Theme.ResourcesProvider resourcesProvider;
+        private int value;
+        private int max = 1;
+        private Utilities.Callback<Integer> whenChosen;
+
+        SliderCell(Context context, Theme.ResourcesProvider resourcesProvider) {
+            super(context);
+            this.resourcesProvider = resourcesProvider;
+            setWillNotDraw(false);
+            textPaint.setTextSize(dp(16));
+            seekBar = new SeekBarView(context, resourcesProvider);
+            seekBar.setReportChanges(true);
+            seekBar.setDelegate(new SeekBarView.SeekBarViewDelegate() {
+                @Override
+                public void onSeekBarDrag(boolean stop, float progress) {
+                    value = Math.round(max * progress);
+                    invalidate();
+                    // the posts are filtered again only when the finger is up
+                    if (stop && whenChosen != null) {
+                        whenChosen.run(value);
+                    }
+                }
+
+                @Override
+                public void onSeekBarPressed(boolean pressed) {
+                    if (!pressed && whenChosen != null) {
+                        whenChosen.run(value);
+                    }
+                }
+
+                @Override
+                public CharSequence getContentDescription() {
+                    return String.valueOf(value);
+                }
+
+                @Override
+                public int getStepsCount() {
+                    return max;
+                }
+            });
+            seekBar.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            addView(seekBar, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 38, Gravity.LEFT | Gravity.TOP, 5, 5, 39, 0));
+            updateColors();
+        }
+
+        void set(int value, int max, Utilities.Callback<Integer> whenChosen) {
+            this.value = value;
+            this.max = max;
+            this.whenChosen = whenChosen;
+            seekBar.setSeparatorsCount(max + 1);
+            seekBar.setProgress(value / (float) max);
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            textPaint.setColor(Theme.getColor(Theme.key_windowBackgroundWhiteValueText, resourcesProvider));
+            canvas.drawText(Integer.toString(value), getMeasuredWidth() - dp(39), dp(28), textPaint);
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            super.onMeasure(MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.EXACTLY), heightMeasureSpec);
+            seekBar.setProgress(value / (float) max);
+        }
+
+        @Override
+        public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
+            super.onInitializeAccessibilityNodeInfo(info);
+            seekBar.getSeekBarAccessibilityDelegate().onInitializeAccessibilityNodeInfoInternal(this, info);
+        }
+
+        @Override
+        public boolean performAccessibilityAction(int action, Bundle arguments) {
+            return super.performAccessibilityAction(action, arguments) || seekBar.getSeekBarAccessibilityDelegate().performAccessibilityActionInternal(this, action, arguments);
+        }
+
+        @Override
+        public void updateColors() {
+            seekBar.setOuterColor(Theme.getColor(Theme.key_player_progress, resourcesProvider));
+            invalidate();
+        }
+
+        @Override
+        public void addColorKeys(HashSet<Integer> colors) {
+            colors.add(Theme.key_player_progress);
+        }
+
+        static class Factory extends UItem.UItemFactory<SliderCell> {
+            static { setup(new Factory()); }
+
+            @Override
+            public SliderCell createView(Context context, RecyclerListView listView, int currentAccount, int classGuid, Theme.ResourcesProvider resourcesProvider) {
+                return new SliderCell(context, resourcesProvider);
+            }
+
+            @Override
+            public void bindView(View view, UItem item, boolean divider, UniversalAdapter adapter, UniversalRecyclerView listView) {
+                ((SliderCell) view).set(item.intValue, (int) item.longValue, item.intCallback);
+            }
+
+            @Override
+            public boolean isClickable() {
+                return false;
+            }
+
+            static UItem as(int value, int max, Utilities.Callback<Integer> whenChosen) {
+                final UItem item = UItem.ofFactory(Factory.class);
+                item.intValue = value;
+                item.longValue = max;
+                item.intCallback = whenChosen;
+                return item;
+            }
+        }
     }
 
     private void showRemove(View view, FeedFilters.Editor remove) {

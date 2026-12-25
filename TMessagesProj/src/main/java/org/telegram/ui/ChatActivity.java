@@ -3388,6 +3388,14 @@ public class ChatActivity extends BaseFragment implements
     /** "Unread messages" goes above this post. */
     private MessageObject feedUnreadObject;
     private boolean feedUnreadPending;
+    /** The feed was left at its end or was not scrolled since it opened: on return it opens at the first unread post. */
+    private boolean feedFollowsUnread;
+    /** The unread posts that came while the feed was closed, or right after its opening. */
+    private final ArrayList<MessageObject> feedMissedPosts = new ArrayList<>();
+    /** The posts up to this date came while the feed was closed, 0 once the user moves the feed. */
+    private int feedMissedUntil;
+    private long feedOpenedTime;
+    private boolean addingFeedMissedPosts;
     private boolean feedOlderEnded;
     private boolean feedNewerEnded;
     private boolean feedJumpToDate;
@@ -3447,6 +3455,13 @@ public class ChatActivity extends BaseFragment implements
     /** The feed's folders change by swipe, but not in the search nor while posts or a text are being selected. */
     public boolean canSwipeFeedFolders() {
         return !isFeedSearching() && (actionBar == null || !actionBar.isActionModeShowed()) && (textSelectionHelper == null || !textSelectionHelper.isInSelectionMode());
+    }
+
+    private Runnable feedScrollListener;
+
+    /** An animated scroll moves the posts without scrolling the list. */
+    public void setFeedScrollListener(Runnable listener) {
+        feedScrollListener = listener;
     }
 
     /** Draws the feed under the glass of the header and of the tabs of the main screen. */
@@ -3606,8 +3621,12 @@ public class ChatActivity extends BaseFragment implements
         feedUnreadPending = false;
         waitingForLoad.add(lastLoadIndex);
         final FeedController.Position position = FeedController.getInstance(currentAccount).getPosition(feedFolderId);
+        feedMissedPosts.clear();
+        feedFollowsUnread = true;
+        onFeedOpened();
         if (position != null && feedPeers.indexOfKey(position.dialogId) >= 0) {
             wasManualScroll = true;
+            feedFollowsUnread = false;
             startLoadFromMessageId = position.messageId;
             startLoadFromMessageOffset = position.offset;
             feedUnreadPending = true;
@@ -3618,9 +3637,170 @@ public class ChatActivity extends BaseFragment implements
     }
 
     private void feedReload() {
+        if (!firstLoading) {
+            if (feedFollowsUnread || !paused && isFeedAtEnd()) {
+                FeedController.getInstance(currentAccount).setPosition(feedFolderId, null);
+            } else if (!paused) {
+                saveFeedPosition();
+            }
+        }
         clearChatData(true);
         createFeedLoader();
         feedFirstLoad();
+    }
+
+    /** The place of the first post on the screen from the end of the feed. */
+    private void saveFeedPosition() {
+        if (chatLayoutManager == null || chatListView == null) {
+            return;
+        }
+        final int first = chatLayoutManager.findFirstVisibleItemPosition();
+        final int last = chatLayoutManager.findLastVisibleItemPosition();
+        for (int i = Math.max(0, first); i <= last; i++) {
+            final View view = chatLayoutManager.findViewByPosition(i);
+            if (view instanceof ChatMessageCell && ((ChatMessageCell) view).getMessageObject() != null && ((ChatMessageCell) view).getMessageObject().getId() > 0) {
+                final MessageObject message = ((ChatMessageCell) view).getMessageObject();
+                FeedController.getInstance(currentAccount).setPosition(feedFolderId, new FeedController.Position(message.getDialogId(), message.getId(), view.getBottom() - chatListView.getMeasuredHeight()));
+                return;
+            }
+        }
+    }
+
+    // Channels are updated one after another, so the posts that came while the feed was closed arrive in parts and in any
+    // order. Until the user moves the feed, it stays at the first unread one of them.
+
+    private boolean isFeedAtEnd() {
+        if (chatLayoutManager == null || chatListView == null || firstLoading || !forwardEndReached[0]) {
+            return false;
+        }
+        final int first = chatLayoutManager.findFirstVisibleItemPosition();
+        final View child = first == 0 ? chatLayoutManager.findViewByPosition(first) : null;
+        return messages.isEmpty() || child != null && child.getBottom() - chatListView.getMeasuredHeight() <= AndroidUtilities.dp(5);
+    }
+
+    private void onFeedOpened() {
+        feedOpenedTime = SystemClock.elapsedRealtime();
+        feedMissedUntil = getConnectionsManager().getConnectionState() == ConnectionsManager.ConnectionStateConnected ? getConnectionsManager().getCurrentTime() : Integer.MAX_VALUE;
+    }
+
+    private void onFeedClosed() {
+        // a feed that was not moved keeps waiting for the rest of the posts
+        feedFollowsUnread |= isFeedAtEnd();
+        for (int i = feedMissedPosts.size() - 1; i >= 0; i--) {
+            if (!isFeedPostUnread(feedMissedPosts.get(i))) {
+                feedMissedPosts.remove(i);
+            }
+        }
+    }
+
+    private void onFeedMoved() {
+        feedFollowsUnread = false;
+        feedMissedUntil = 0;
+        feedMissedPosts.clear();
+    }
+
+    private boolean isFeedPostUnread(MessageObject message) {
+        return !message.isOut() && message.getId() > FeedController.getInstance(currentAccount).getReadBoundary(message.getDialogId());
+    }
+
+    private void processNewFeedPosts(ArrayList<MessageObject> posts, Runnable process) {
+        boolean missed = paused;
+        for (int i = 0; i < posts.size() && !missed; i++) {
+            missed = feedFollowsUnread && posts.get(i).messageOwner.date <= feedMissedUntil;
+        }
+        if (!missed) {
+            process.run();
+            return;
+        }
+        for (int i = 0; i < posts.size(); i++) {
+            if (isFeedPostUnread(posts.get(i))) {
+                feedMissedPosts.add(posts.get(i));
+            }
+        }
+        // the feed moves only when it is at its end, or when a post gets in above the screen
+        boolean move = isFeedAtEnd() || paused && scrollToTopUnReadOnResume;
+        MessageObject top = null;
+        if (feedFollowsUnread && !move && chatLayoutManager != null && chatAdapter != null) {
+            final int index = chatLayoutManager.findLastVisibleItemPosition() - chatAdapter.messagesStartRow;
+            top = index >= 0 && index < messages.size() ? messages.get(index) : null;
+        }
+        addingFeedMissedPosts = feedFollowsUnread;
+        process.run();
+        addingFeedMissedPosts = false;
+        showFeedMissedPosts(posts, move, top);
+    }
+
+    private void showFeedMissedPosts(ArrayList<MessageObject> added, boolean move, MessageObject top) {
+        if (firstLoading || chatAdapter == null || chatLayoutManager == null) {
+            return;
+        }
+        if (!forwardEndReached[0]) {
+            // these posts will be loaded, but the feed is already past the place of the older ones
+            if (feedFollowsUnread && unreadMessageObject != null) {
+                final int index = messages.indexOf(unreadMessageObject) - 1;
+                for (int i = 0; i < added.size() && index >= 0; i++) {
+                    if (isFeedPostUnread(added.get(i)) && added.get(i).messageOwner.date < messages.get(index).messageOwner.date) {
+                        feedReload();
+                        return;
+                    }
+                }
+            }
+            return;
+        }
+        int first = -1;
+        for (int i = feedMissedPosts.size() - 1; i >= 0; i--) {
+            final int index = messages.indexOf(feedMissedPosts.get(i));
+            if (index < 0) {
+                feedMissedPosts.remove(i);
+            } else {
+                first = Math.max(first, index);
+            }
+        }
+        if (feedFollowsUnread) {
+            for (int i = messages.size() - 1; i > first; i--) {
+                if (messages.get(i).getId() > 0 && isFeedPostUnread(messages.get(i))) {
+                    first = i;
+                }
+            }
+        }
+        if (first < 0) {
+            return;
+        }
+        move = feedFollowsUnread && (move || first > (top != null ? messages.indexOf(top) : -1));
+        final int current = unreadMessageObject != null ? messages.indexOf(unreadMessageObject) : -1;
+        final boolean keep = current == first + 1 || !feedFollowsUnread && current > first && isFeedPostUnread(messages.get(current - 1));
+        if (!keep) {
+            if (current >= 0) {
+                removeMessageObject(unreadMessageObject);
+                if (current < first) {
+                    first--;
+                }
+            }
+            final TLRPC.Message dividerMessage = new TLRPC.TL_message();
+            dividerMessage.message = "";
+            dividerMessage.id = 0;
+            final MessageObject divider = new MessageObject(currentAccount, dividerMessage, false, false);
+            divider.type = 6;
+            divider.contentType = 2;
+            divider.stableId = lastStableId++;
+            messages.add(first + 1, divider);
+            if (chatAdapter.messagesStartRow >= 0) {
+                chatAdapter.notifyItemInserted(chatAdapter.messagesStartRow + first + 1);
+            }
+            unreadMessageObject = divider;
+        }
+        if (!move) {
+            return;
+        }
+        if (paused) {
+            scrollToMessage = unreadMessageObject;
+            scrollToMessagePosition = -10000;
+            scrollToTopUnReadOnResume = true;
+            scrollToTopOnResume = true;
+        } else {
+            chatListView.stopScroll();
+            chatLayoutManager.scrollToPositionWithOffset(chatAdapter.messagesStartRow + messages.indexOf(unreadMessageObject), -AndroidUtilities.dp(11), false);
+        }
     }
 
     /** Passes a page of the feed on in the form in which a channel's own history is loaded. */
@@ -3665,6 +3845,7 @@ public class ChatActivity extends BaseFragment implements
             } else {
                 loadType = 2;
                 firstUnreadId = anchor.getId();
+                feedMissedPosts.add(anchor);
             }
         } else {
             loadType = 2;
@@ -7360,6 +7541,9 @@ public class ChatActivity extends BaseFragment implements
                     } else if (newState == RecyclerView.SCROLL_STATE_DRAGGING) {
                         pollHintCell = null;
                         wasManualScroll = true;
+                        if (isFeed()) {
+                            onFeedMoved();
+                        }
                         scrollingFloatingDate = true;
                         scrollingFloatingTopic = true;
                         checkTextureViewPosition = true;
@@ -9253,6 +9437,9 @@ public class ChatActivity extends BaseFragment implements
         };
         chatScrollHelper.setScrollListener(() -> {
             glassEngine.invalidate();
+            if (feedScrollListener != null) {
+                feedScrollListener.run();
+            }
             this.invalidateMessagesVisiblePart();
         });
         chatScrollHelper.setAnimationCallback(chatScrollHelperCallback);
@@ -11693,6 +11880,9 @@ public class ChatActivity extends BaseFragment implements
 
     public void onPageDownClicked() {
         wasManualScroll = true;
+        if (isFeed()) {
+            onFeedMoved();
+        }
         textSelectionHelper.cancelTextSelectionRunnable();
         final Runnable inCaseLoading = () -> {
             sideControlsButtonsLayout.setButtonLoading(ChatActivitySideControlsButtonsLayout.BUTTON_PAGE_DOWN, true, true);
@@ -18573,6 +18763,9 @@ public class ChatActivity extends BaseFragment implements
             return;
         }
         releaseNewsAnchor();
+        if (isFeed()) {
+            onFeedMoved();
+        }
         if (id == 0 || NotificationCenter.getInstance(currentAccount).isAnimationInProgress() || getParentActivity() == null) {
             if (NotificationCenter.getInstance(currentAccount).isAnimationInProgress()) {
                 nextScrollToMessageId = id;
@@ -22409,7 +22602,7 @@ public class ChatActivity extends BaseFragment implements
                 }
                 if (!posts.isEmpty()) {
                     feedFocus(did);
-                    didReceivedNotificationOther(id, account, did, posts, args[2], args[3]);
+                    processNewFeedPosts(posts, () -> didReceivedNotificationOther(id, account, did, posts, args[2], args[3]));
                 }
             } else {
                 for (int i = 0; i < feedPeers.size(); i++) {
@@ -22432,7 +22625,7 @@ public class ChatActivity extends BaseFragment implements
                     feedLoader.onNewPosts(did, posts);
                 }
                 feedFocus(did);
-                processNewMessages(posts);
+                processNewFeedPosts(posts, () -> processNewMessages(posts));
             }
         } else if (id == NotificationCenter.feedPostsHidden) {
             final long did = (Long) args[0];
@@ -22446,8 +22639,17 @@ public class ChatActivity extends BaseFragment implements
                 feedFocus(did);
                 removeFeedPosts(0, (Integer) args[1]);
             }
+        } else if (id == NotificationCenter.didUpdateConnectionState) {
+            // the posts that were missed come only after the connection is back
+            if (!paused && feedMissedUntil != 0 && getConnectionsManager().getConnectionState() == ConnectionsManager.ConnectionStateConnected &&
+                    (feedMissedUntil == Integer.MAX_VALUE || SystemClock.elapsedRealtime() - feedOpenedTime < 30_000)) {
+                feedMissedUntil = getConnectionsManager().getCurrentTime();
+            }
         } else if (id == NotificationCenter.removeAllMessagesFromDialog) {
             if (feedPeers.indexOfKey((Long) args[0]) >= 0) {
+                if (args[2] instanceof TLRPC.TL_updates_channelDifferenceTooLong) {
+                    FeedController.getInstance(currentAccount).setTopMessageId((Long) args[0], ((TLRPC.TL_updates_channelDifferenceTooLong) args[2]).dialog.top_message);
+                }
                 feedReload();
             }
         } else if (id == NotificationCenter.chatInfoDidLoad) {
@@ -23644,7 +23846,11 @@ public class ChatActivity extends BaseFragment implements
                     }
                 }
 
-                if (paused) {
+                if (paused && isFeed()) {
+                    // pages of the feed are loaded while they are not on the screen, and are already in their places
+                    scrollToTopOnResume = false;
+                    scrollToTopUnReadOnResume = false;
+                } else if (paused) {
                     scrollToTopOnResume = true;
                     if (scrollToMessage != null) {
                         scrollToTopUnReadOnResume = true;
@@ -28074,7 +28280,7 @@ public class ChatActivity extends BaseFragment implements
                     }
                 }
                 if (!isQuickRepliesOrWelcomeMessagesMode() && !(obj.messageOwner.action instanceof TLRPC.TL_messageActionGeoProximityReached) && (!obj.isOut() || obj.messageOwner.from_scheduled) && chatMode != MODE_SAVED) {
-                    if (paused && placeToPaste == 0) {
+                    if (paused && placeToPaste == 0 && !isFeed()) {
                         if (!scrollToTopUnReadOnResume && unreadMessageObject != null) {
                             removeMessageObject(unreadMessageObject);
                             unreadMessageObject = null;
@@ -28193,7 +28399,7 @@ public class ChatActivity extends BaseFragment implements
                     diff = 0;
                 }
                 if (!isAd) {
-                    if (lastVisible == 0 && diff <= AndroidUtilities.dp(5) && !hasDraftsReplaces || hasFromMe) {
+                    if ((lastVisible == 0 && diff <= AndroidUtilities.dp(5) && !hasDraftsReplaces || hasFromMe) && !addingFeedMissedPosts) {
                         newUnreadMessageCount = 0;
                         if (!firstLoading && chatMode != MODE_SCHEDULED) {
                             if (paused) {
@@ -32161,6 +32367,7 @@ public class ChatActivity extends BaseFragment implements
 
         if (isFeed()) {
             setFeedVisible(true);
+            onFeedOpened();
         } else {
             if (chatMode == 0) {
                 getNotificationsController().setOpenedDialogId(dialog_id, getTopicId());
@@ -32358,6 +32565,7 @@ public class ChatActivity extends BaseFragment implements
         Bulletin.removeDelegate(this);
         if (isFeed()) {
             setFeedVisible(false);
+            onFeedClosed();
         } else {
             getMessagesController().setLastVisibleDialogId(dialog_id, chatMode == MODE_SCHEDULED, false);
         }

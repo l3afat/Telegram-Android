@@ -186,8 +186,7 @@ public class FeedLoader implements NotificationCenter.NotificationCenterDelegate
     }
 
     private int getTopMessageId(long dialogId) {
-        final TLRPC.Dialog dialog = MessagesController.getInstance(currentAccount).dialogs_dict.get(dialogId);
-        return dialog != null ? dialog.top_message : 0;
+        return controller.getTopMessageId(dialogId);
     }
 
     private static int compare(MessageObject a, MessageObject b) {

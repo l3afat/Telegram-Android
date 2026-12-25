@@ -28,7 +28,20 @@ public class FeedFilters {
     public static final int REPOSTS = 0;
     public static final int LINKS = 1;
     public static final int WORDS = 2;
-    public static final int COUNT = 3;
+    /** Only posts with media stay, see {@link Rule#media}. */
+    public static final int MEDIA = 3;
+    public static final int COUNT = 4;
+
+    public static final int MEDIA_PHOTO = 1;
+    public static final int MEDIA_VIDEO = 1 << 1;
+    public static final int MEDIA_GIF = 1 << 2;
+    public static final int MEDIA_VOICE = 1 << 3;
+    public static final int MEDIA_ROUND = 1 << 4;
+    public static final int MEDIA_MUSIC = 1 << 5;
+    public static final int MEDIA_FILE = 1 << 6;
+    public static final int MEDIA_STICKER = 1 << 7;
+    public static final int MEDIA_POLL = 1 << 8;
+    public static final int MEDIA_ALL = (1 << 9) - 1;
 
     /** The rules of the whole feed. */
     public static final int COMMON = 0;
@@ -45,11 +58,14 @@ public class FeedFilters {
         public int maxLinks = DEFAULT_MAX_LINKS;
         /** WORDS: the words and phrases. LINKS: the sites, links to which do not count. */
         public final ArrayList<String> list = new ArrayList<>();
+        /** MEDIA: the kinds of media, posts with which are shown. */
+        public int media = MEDIA_ALL;
 
         private Rule copy() {
             final Rule rule = new Rule();
             rule.enabled = enabled;
             rule.maxLinks = maxLinks;
+            rule.media = media;
             rule.exceptions.addAll(exceptions);
             rule.list.addAll(list);
             return rule;
@@ -59,6 +75,7 @@ public class FeedFilters {
             final JSONObject object = new JSONObject();
             object.put("enabled", enabled);
             object.put("links", maxLinks);
+            object.put("media", media);
             object.put("list", new JSONArray(list));
             object.put("exceptions", new JSONArray(exceptions));
             return object;
@@ -68,6 +85,7 @@ public class FeedFilters {
             final Rule rule = new Rule();
             rule.enabled = object.getBoolean("enabled");
             rule.maxLinks = object.getInt("links");
+            rule.media = object.optInt("media", MEDIA_ALL);
             final JSONArray list = object.getJSONArray("list");
             for (int i = 0; i < list.length(); i++) {
                 rule.list.add(list.getString(i));
@@ -80,19 +98,7 @@ public class FeedFilters {
         }
 
         private boolean isSame(Rule rule) {
-            return maxLinks == rule.maxLinks && list.equals(rule.list) && exceptions.equals(rule.exceptions);
-        }
-
-        private boolean hides(int type, MessageObject message) {
-            if (exceptions.contains(message.getDialogId())) {
-                return false;
-            }
-            if (type == REPOSTS) {
-                return isRepost(message);
-            } else if (type == LINKS) {
-                return countLinks(message, list) > maxLinks;
-            }
-            return !list.isEmpty() && hasWord(message, list);
+            return maxLinks == rule.maxLinks && media == rule.media && list.equals(rule.list) && exceptions.equals(rule.exceptions);
         }
     }
 
@@ -129,7 +135,8 @@ public class FeedFilters {
         static Rules load(JSONArray array) throws JSONException {
             final Rules result = new Rules();
             for (int i = 0; i < COUNT; i++) {
-                result.rules[i] = Rule.load(array.getJSONObject(i));
+                // saved before the filter was added
+                result.rules[i] = i < array.length() ? Rule.load(array.getJSONObject(i)) : new Rule();
             }
             return result;
         }
@@ -354,35 +361,152 @@ public class FeedFilters {
         if (groupId != 0 && folder.hiddenGroups.contains(groupId)) {
             return true;
         }
-        if (!isHiddenByRules(folderId, folder, message)) {
-            return false;
+        if (isHiddenByRules(folderId, folder, message, false)) {
+            if (groupId != 0) {
+                folder.hiddenGroups.add(groupId);
+            }
+            return true;
         }
-        if (groupId != 0) {
-            folder.hiddenGroups.add(groupId);
-        }
-        return true;
+        // the kind of media is of its own for every part of an album
+        return isHiddenByRules(folderId, folder, message, true);
     }
 
-    private boolean isHiddenByRules(int folderId, Folder folder, MessageObject message) {
+    private boolean isHiddenByRules(int folderId, Folder folder, MessageObject message, boolean byMedia) {
         final Rules rules = getRules(folderId);
         for (int type = 0; type < COUNT; type++) {
-            if (rules.rules[type].enabled && rules.rules[type].hides(type, message)) {
+            if ((type == MEDIA) == byMedia && rules.rules[type].enabled && hides(rules.rules[type], type, message)) {
                 return true;
             }
         }
         for (int i = 0; i < folder.frozen.size(); i++) {
             final Frozen frozen = folder.frozen.get(i);
-            if (message.getId() <= frozen.until.get(message.getDialogId(), 0) && frozen.rule.hides(frozen.type, message)) {
+            if ((frozen.type == MEDIA) == byMedia && message.getId() <= frozen.until.get(message.getDialogId(), 0) && hides(frozen.rule, frozen.type, message)) {
                 return true;
             }
         }
         return false;
     }
 
+    private boolean hides(Rule rule, int type, MessageObject message) {
+        if (rule.exceptions.contains(message.getDialogId())) {
+            return false;
+        }
+        switch (type) {
+            case REPOSTS:
+                return isRepost(message);
+            case LINKS:
+                final ArrayList<String> sites = new ArrayList<>(rule.list);
+                addChannelLinks(sites, message.getDialogId());
+                final int count = countLinks(message, sites);
+                return count > rule.maxLinks || count > 0 && isOnlyLinks(message);
+            case MEDIA:
+                return (getMediaKinds(message.messageOwner.media, message.getGroupId() != 0) & rule.media) == 0;
+            default:
+                return !rule.list.isEmpty() && hasWord(message, rule.list);
+        }
+    }
+
+    /** The kinds of media in the post, 0 if it has none. A preview of a link is not media. */
+    private static int getMediaKinds(TLRPC.MessageMedia media, boolean inAlbum) {
+        if (media instanceof TLRPC.TL_messageMediaUnsupported) {
+            return MEDIA_ALL; // this version does not know what it is
+        } else if (media instanceof TLRPC.TL_messageMediaPhoto) {
+            return MEDIA_PHOTO;
+        } else if (media instanceof TLRPC.TL_messageMediaPoll) {
+            return MEDIA_POLL;
+        } else if (media instanceof TLRPC.TL_messageMediaPaidMedia) {
+            int kinds = 0;
+            for (TLRPC.MessageExtendedMedia extended : media.extended_media) {
+                if (extended instanceof TLRPC.TL_messageExtendedMedia) {
+                    kinds |= getMediaKinds(((TLRPC.TL_messageExtendedMedia) extended).media, inAlbum);
+                } else if (extended instanceof TLRPC.TL_messageExtendedMediaPreview) {
+                    kinds |= (((TLRPC.TL_messageExtendedMediaPreview) extended).flags & 4) != 0 ? MEDIA_VIDEO : MEDIA_PHOTO;
+                }
+            }
+            return kinds;
+        } else if (media instanceof TLRPC.TL_messageMediaStory) {
+            return media.storyItem != null && media.storyItem.media != null ? getMediaKinds(media.storyItem.media, false) : MEDIA_PHOTO | MEDIA_VIDEO;
+        } else if (media instanceof TLRPC.TL_messageMediaDocument) {
+            final TLRPC.Document document = media.document;
+            if (document == null) {
+                return MEDIA_ALL;
+            } else if (MessageObject.isStickerDocument(document) || MessageObject.isVideoSticker(document) || MessageObject.isAnimatedStickerDocument(document, true)) {
+                return MEDIA_STICKER;
+            } else if (MessageObject.isRoundVideoDocument(document)) {
+                return MEDIA_ROUND;
+            } else if (MessageObject.isVoiceDocument(document)) {
+                return MEDIA_VOICE;
+            } else if (MessageObject.isGifDocument(document, inAlbum)) {
+                return MEDIA_GIF;
+            } else if (MessageObject.isVideoDocument(document)) {
+                return MEDIA_VIDEO;
+            } else if (MessageObject.isMusicDocument(document)) {
+                return MEDIA_MUSIC;
+            }
+            return MEDIA_FILE;
+        }
+        return 0;
+    }
+
     /** A post of another channel. */
     private static boolean isRepost(MessageObject message) {
         final TLRPC.MessageFwdHeader forward = message.messageOwner.fwd_from;
         return forward != null && forward.from_id instanceof TLRPC.TL_peerChannel && -forward.from_id.channel_id != message.getDialogId();
+    }
+
+    /** Links to the post's own channel and to its posts. */
+    private void addChannelLinks(ArrayList<String> sites, long dialogId) {
+        sites.add("t.me/c/" + -dialogId);
+        final TLRPC.Chat chat = controller.getMessagesController().getChat(-dialogId);
+        if (chat == null) {
+            return;
+        }
+        if (!TextUtils.isEmpty(chat.username)) {
+            addChannelLinks(sites, chat.username);
+        }
+        if (chat.usernames != null) {
+            for (TLRPC.TL_username username : chat.usernames) {
+                if (!TextUtils.isEmpty(username.username)) {
+                    addChannelLinks(sites, username.username);
+                }
+            }
+        }
+    }
+
+    private static void addChannelLinks(ArrayList<String> sites, String username) {
+        final String name = username.toLowerCase(Locale.ROOT);
+        sites.add("t.me/" + name);
+        sites.add("t.me/s/" + name);
+        sites.add("telegram.me/" + name);
+        sites.add("telegram.dog/" + name);
+        sites.add(name + ".t.me");
+    }
+
+    /** There is nothing but links in the post: neither other words nor media. */
+    private static boolean isOnlyLinks(MessageObject message) {
+        final TLRPC.MessageMedia media = message.messageOwner.media;
+        if (media != null && !(media instanceof TLRPC.TL_messageMediaEmpty) && !(media instanceof TLRPC.TL_messageMediaWebPage)) {
+            return false;
+        }
+        final String text = message.messageOwner.message;
+        if (TextUtils.isEmpty(text)) {
+            return false;
+        }
+        final StringBuilder rest = new StringBuilder(text);
+        for (TLRPC.MessageEntity entity : message.messageOwner.entities) {
+            if (entity instanceof TLRPC.TL_messageEntityUrl || entity instanceof TLRPC.TL_messageEntityTextUrl || entity instanceof TLRPC.TL_messageEntityMention ||
+                    entity instanceof TLRPC.TL_messageEntityMentionName || entity instanceof TLRPC.TL_inputMessageEntityMentionName) {
+                for (int i = Math.max(0, entity.offset); i < Math.min(rest.length(), entity.offset + entity.length); i++) {
+                    rest.setCharAt(i, ' ');
+                }
+            }
+        }
+        for (int i = 0; i < rest.length(); i++) {
+            if (Character.isLetterOrDigit(rest.charAt(i))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static int countLinks(MessageObject message, ArrayList<String> sites) {
