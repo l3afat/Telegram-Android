@@ -3436,7 +3436,10 @@ public class ChatActivity extends BaseFragment implements
 
     public void openFeedInstantly() {
         openedInstantly();
+        openAnimationStartTime = SystemClock.elapsedRealtime();
         openAnimationEnded = true;
+        // there is no opening animation that would end this
+        NotificationCenter.getGlobalInstance().onAnimationFinish(transitionAnimationGlobalIndex);
     }
 
     public void scrollFeedToPost(MessageObject messageObject) {
@@ -17940,7 +17943,6 @@ public class ChatActivity extends BaseFragment implements
         }
     }
 
-    /** Every channel is read up to its last post on the screen, as its own screen does it. */
     /** The channels of the feed are all open while it is: their new posts come without notifications. */
     private void setFeedVisible(boolean visible) {
         final ArrayList<Long> opened = new ArrayList<>();
@@ -17972,6 +17974,7 @@ public class ChatActivity extends BaseFragment implements
         }
     }
 
+    /** Every channel is read up to its last post on the screen, as its own screen does it. */
     private void markFeedPostsAsRead(boolean inLayout) {
         for (int i = 0; i < feedPeers.size(); i++) {
             final FeedPeer peer = feedPeers.valueAt(i);
