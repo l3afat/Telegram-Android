@@ -1,6 +1,6 @@
 """Adapts the checked-out sources to a personal arm64 build. Runs only in CI; the changes are never committed.
 
-Needs TELEGRAM_API_ID and TELEGRAM_API_HASH in the environment. Never prints their values.
+Needs TELEGRAM_API_ID, TELEGRAM_API_HASH and GOOGLE_SERVICES_JSON in the environment. Never prints their values.
 """
 import json
 import os
@@ -44,15 +44,16 @@ replace(
     f'android:label="{APP_LABEL}"',
 )
 
-# The google-services plugin refuses a package that its config does not list.
-services_file = Path("TMessagesProj_App/google-services.json")
-services = json.loads(services_file.read_text(encoding="utf-8"))
-client = next(
-    c for c in services["client"]
-    if c["client_info"]["android_client_info"]["package_name"] == "org.telegram.messenger"
-)
-client["client_info"]["android_client_info"]["package_name"] = APP_PACKAGE
-services_file.write_text(json.dumps(services, indent=2), encoding="utf-8")
+# Own Firebase project: Google gives no push token to this package under the official app's project.
+try:
+    services = json.loads(os.environ.get("GOOGLE_SERVICES_JSON", ""))
+    packages = [c["client_info"]["android_client_info"]["package_name"] for c in services["client"]]
+except (ValueError, KeyError, TypeError):
+    # No details: the exception text could quote the secret.
+    sys.exit("Secret GOOGLE_SERVICES_JSON is missing or is not a google-services.json file")
+if APP_PACKAGE not in packages:
+    sys.exit(f"Secret GOOGLE_SERVICES_JSON has no Android app {APP_PACKAGE}")
+Path("TMessagesProj_App/google-services.json").write_text(json.dumps(services, indent=2), encoding="utf-8")
 
 # One ABI, in the library that builds the native code and in the app.
 replace(
