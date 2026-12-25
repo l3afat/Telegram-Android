@@ -48819,10 +48819,6 @@ public class ChatActivity extends BaseFragment implements
         }
         fadeHeight += dp(36 + 7) * getHashtagTabsShownT();
 
-        if (isFeed() && actionBar.getActionModeFactor() == 0) {
-            fadeHeight = 0; // the feed's own header is there
-        }
-
         chatActivityFadeView.setFadeZoneTop((int) fadeHeight);
     }
 

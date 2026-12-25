@@ -12181,6 +12181,10 @@
     <string name="FeedFolderInfo">Выберите каналы, посты из которых будут показаны в этой папке.</string>
     <string name="FeedNoFolders">Создайте папку и добавьте в неё каналы: их новые посты будут появляться здесь.</string>
     <string name="FeedNoChannels">В этой папке пока нет каналов. Добавьте их, и новые посты будут появляться здесь.</string>
+    <string name="FeedCreateFolder">Создать папку</string>
+    <string name="FeedFolderEdit">Изменить</string>
+    <string name="FeedFolderPhoto">Выбрать фотографию</string>
+    <string name="FeedFolderChannels">Выбранные каналы</string>
     <string name="FeedFilters">Фильтры постов</string>
     <string name="FeedFiltersCommon">Для всей ленты</string>
     <string name="FeedFiltersInfo">Скрытые посты не видны в ленте и не входят в её счётчик, а в самих каналах остаются. Если выключить фильтр, уже скрытые им посты в ленту не вернутся.</string>
@@ -12205,6 +12209,6 @@
     <string name="FeedFilterWordsList">Чёрный список</string>
     <string name="FeedFilterAddWord">Добавить слово или фразу</string>
     <string name="FeedFilterWordHint">Слово или фраза</string>
-    <string name="FeedFilterWordsListInfo">Большие и маленькие буквы не различаются. Нажмите на слово, чтобы убрать его из списка.</string>
+    <string name="FeedFilterWordsListInfo">Слово ищется только целиком, другие его формы нужно добавить отдельно. Большие и маленькие буквы не различаются. Нажмите на слово, чтобы убрать его из списка.</string>
     <string name="FeedFilterExceptionsInfo">На эти каналы фильтр не действует.</string>
 </resources>

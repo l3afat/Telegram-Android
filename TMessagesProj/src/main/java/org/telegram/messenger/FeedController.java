@@ -14,7 +14,10 @@ import org.json.JSONObject;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.SerializedData;
 import org.telegram.tgnet.TLRPC;
+import org.telegram.ui.Components.AvatarDrawable;
+import org.telegram.ui.Components.BackupImageView;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -127,6 +130,8 @@ public class FeedController extends BaseController implements NotificationCenter
     private final LongSparseArray<Channel> channels = new LongSparseArray<>();
     private final HashMap<Integer, Position> positions = new HashMap<>();
     private final FeedFilters filters = new FeedFilters(this);
+    /** Folder's id to the name of the file in {@link #getPhotosDir}. */
+    private final SparseArray<String> photos = new SparseArray<>();
     private int openedFolderId;
     private final HashSet<Long> requestedDialogs = new HashSet<>();
 
@@ -204,6 +209,10 @@ public class FeedController extends BaseController implements NotificationCenter
                     folder.color = object.optInt("color", -1);
                     folder.title_noanimate = object.optBoolean("noanimate");
                     folder.order = i;
+                    final String photo = object.optString("photo");
+                    if (!photo.isEmpty()) {
+                        photos.put(folder.id, photo);
+                    }
                     final JSONArray entities = object.optJSONArray("entities");
                     if (entities != null) {
                         for (int a = 0; a < entities.length(); a++) {
@@ -242,6 +251,7 @@ public class FeedController extends BaseController implements NotificationCenter
                 object.put("name", folder.name);
                 object.put("color", folder.color);
                 object.put("noanimate", folder.title_noanimate);
+                object.put("photo", photos.get(folder.id));
                 final JSONArray entities = new JSONArray();
                 for (TLRPC.MessageEntity entity : folder.entities) {
                     final SerializedData data = new SerializedData();
@@ -271,6 +281,10 @@ public class FeedController extends BaseController implements NotificationCenter
     public void clear() {
         getPreferences().edit().clear().apply();
         AndroidUtilities.runOnUIThread(() -> {
+            for (int i = 0; i < photos.size(); i++) {
+                new File(getPhotosDir(), photos.valueAt(i)).delete();
+            }
+            photos.clear();
             folders.clear();
             channels.clear();
             positions.clear();
@@ -317,7 +331,65 @@ public class FeedController extends BaseController implements NotificationCenter
         folders.remove(folder);
         positions.remove(folder.id);
         filters.removeFolder(folder.id);
+        deletePhoto(folder.id);
         onFoldersChanged();
+    }
+
+    // the photos of the folders, they are only on this device
+
+    private File getPhotosDir() {
+        final File dir = new File(ApplicationLoader.getFilesDirFixed(), "feed_photos_" + currentAccount);
+        dir.mkdirs();
+        return dir;
+    }
+
+    @Nullable
+    public File getFolderPhoto(int folderId) {
+        final String name = photos.get(folderId);
+        return name != null ? new File(getPhotosDir(), name) : null;
+    }
+
+    /** Keeps a copy of the picture as the photo of the folder; without a picture the folder has no photo. Followed by {@link #saveFolder}. */
+    public void setFolderPhoto(int folderId, @Nullable File picture) {
+        deletePhoto(folderId);
+        if (picture == null) {
+            return;
+        }
+        // a new name every time: the images are cached by their paths
+        final String name = folderId + "_" + System.currentTimeMillis() + ".jpg";
+        try {
+            if (AndroidUtilities.copyFile(picture, new File(getPhotosDir(), name))) {
+                photos.put(folderId, name);
+            }
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+    }
+
+    private void deletePhoto(int folderId) {
+        final File photo = getFolderPhoto(folderId);
+        if (photo != null) {
+            photo.delete();
+            photos.remove(folderId);
+        }
+    }
+
+    /** What is in the place of the photo: a circle with the first letter or emoji of the name. */
+    public static void setFolderAvatar(AvatarDrawable drawable, int folderId, CharSequence name) {
+        final StringBuilder symbol = new StringBuilder();
+        final String[] words = name.toString().trim().split("\\s+");
+        AvatarDrawable.getAvatarSymbols(words[0], null, null, symbol);
+        drawable.setInfo(folderId, null, null, symbol.toString());
+    }
+
+    public void setFolderAvatar(BackupImageView imageView, AvatarDrawable drawable, int folderId, CharSequence name) {
+        setFolderAvatar(drawable, folderId, name);
+        final File photo = getFolderPhoto(folderId);
+        if (photo != null) {
+            imageView.setImage(ImageLocation.getForPath(photo.getAbsolutePath()), "50_50", drawable, null);
+        } else {
+            imageView.setImageDrawable(drawable);
+        }
     }
 
     public void onFoldersReordered() {

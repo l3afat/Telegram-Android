@@ -1,7 +1,6 @@
 package org.telegram.ui;
 
 import static org.telegram.messenger.AndroidUtilities.dp;
-import static org.telegram.messenger.AndroidUtilities.dpf2;
 
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
@@ -39,28 +38,32 @@ import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.Emoji;
 import org.telegram.messenger.FeedController;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.NotificationCenter;
-import org.telegram.messenger.NotificationsController;
 import org.telegram.messenger.R;
 import org.telegram.messenger.utils.SearchTextWatcher;
+import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.ActionBarMenu;
 import org.telegram.ui.ActionBar.ActionBarMenuItem;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
+import org.telegram.ui.ActionBar.SimpleTextView;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.ActionBar.ThemeBind;
 import org.telegram.ui.ActionBar.ThemeDescription;
 import org.telegram.ui.Cells.DialogCell;
+import org.telegram.ui.Components.AnimatedEmojiDrawable;
+import org.telegram.ui.Components.AvatarDrawable;
+import org.telegram.ui.Components.BackupImageView;
 import org.telegram.ui.Components.Bulletin;
-import org.telegram.ui.Components.BulletinFactory;
+import org.telegram.ui.Components.ChatAvatarContainer;
 import org.telegram.ui.Components.CubicBezierInterpolator;
-import org.telegram.ui.Components.DialogsActivityTopBubblesFadeView;
 import org.telegram.ui.Components.FilterTabsView;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.FragmentFloatingButton;
@@ -74,7 +77,6 @@ import org.telegram.ui.Components.blur3.drawable.BlurredBackgroundDrawable;
 import org.telegram.ui.Components.blur3.drawable.color.BlurredBackgroundColorProvider;
 import org.telegram.ui.Components.blur3.drawable.color.impl.BlurredBackgroundProviderImpl;
 import org.telegram.ui.Components.blur3.utils.Blur3Utils;
-import org.telegram.ui.Stories.DialogStoriesCell;
 import org.telegram.ui.Stories.recorder.ButtonWithCounterView;
 import org.telegram.utils.glass.BaseFragmentSimpleGlass;
 import org.telegram.utils.glass.source.GlassSourceRenderNode;
@@ -93,11 +95,14 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
 
     private static final int ITEM_SEARCH = 1;
     private static final int ITEM_OPTIONS = 2;
+    private static final int ITEM_DONE = 3;
+    private static final int ITEM_FILTERS = 4;
+    private static final int ITEM_CREATE_FOLDER = 5;
 
     private static final int ANIMATOR_SEARCH = 0;
     private static final int ANIMATOR_DONE = 1;
 
-    /** How much of the feed's top is covered by the tabs, under the header: as in the list of chats. */
+    /** How much of the feed's top is covered by the tabs, under the header: as in a group with topics. */
     private static final int TABS_FEED_HEIGHT_DP = DialogsActivity.FILTER_TABS_HEIGHT + 7;
     /** The folders that were opened lately keep their posts and place, like chats one has gone back from. */
     private static final int MAX_CACHED_PAGES = 3;
@@ -105,9 +110,9 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
     private FeedLayout root;
     private FrameLayout pagesLayout;
     private HeaderBackground headerBackground;
-    private DialogsActivityTopBubblesFadeView tabsFadeView;
     private FolderTabsView tabsView;
-    private DialogStoriesCell storiesCell;
+    private ChatAvatarContainer avatarContainer;
+    private final AvatarDrawable avatarDrawable = new AvatarDrawable();
     private ActionBarMenuItem searchItem;
     private ActionBarMenuItem optionsItem;
     private ActionBarMenuItem doneItem;
@@ -172,8 +177,7 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
         getNotificationCenter().addWeakObserver(this, NotificationCenter.feedFiltersUpdated);
         getNotificationCenter().addWeakObserver(this, NotificationCenter.feedUnreadUpdated);
         getNotificationCenter().addWeakObserver(this, NotificationCenter.dialogsNeedReload);
-        getNotificationCenter().addWeakObserver(this, NotificationCenter.storiesUpdated);
-        getNotificationCenter().addWeakObserver(this, NotificationCenter.storiesReadUpdated);
+        getNotificationCenter().addWeakObserver(this, NotificationCenter.didUpdateConnectionState);
         return super.onFragmentCreate();
     }
 
@@ -183,8 +187,7 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
         getNotificationCenter().removeObserver(this, NotificationCenter.feedFiltersUpdated);
         getNotificationCenter().removeObserver(this, NotificationCenter.feedUnreadUpdated);
         getNotificationCenter().removeObserver(this, NotificationCenter.dialogsNeedReload);
-        getNotificationCenter().removeObserver(this, NotificationCenter.storiesUpdated);
-        getNotificationCenter().removeObserver(this, NotificationCenter.storiesReadUpdated);
+        getNotificationCenter().removeObserver(this, NotificationCenter.didUpdateConnectionState);
         search.cancel();
         closePages();
         Bulletin.removeDelegate(this);
@@ -200,31 +203,13 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
     public ActionBar createActionBar(Context context) {
         final ActionBar actionBar = new ActionBar(context, resourceProvider) {
             @Override
-            protected boolean shouldClipChild(View child) {
-                return super.shouldClipChild(child) || child == doneItem;
-            }
-
-            @Override
             public boolean dispatchTouchEvent(MotionEvent ev) {
                 return !searching && super.dispatchTouchEvent(ev);
             }
         };
-        actionBar.setAllowOverlayTitle(true);
-        actionBar.setUseContainerForTitles();
         ThemeBind.actionBarItemsBackgroundColor(actionBar, Theme.key_actionBarDefaultSelector, getResourceProvider(), false);
         ThemeBind.actionBarItemsColor(actionBar, Theme.key_actionBarDefaultIcon, getResourceProvider(), false);
-        actionBar.createAdditionalSubTitleOverlayContainer();
-        actionBar.getAdditionalSubTitleOverlayContainer().setTranslationX(dp(4));
-        actionBar.getAdditionalSubTitleOverlayContainer().setTranslationY(-dp(3));
         return actionBar;
-    }
-
-    @Override
-    public void setTitleOverlayText(String title, int titleId, Runnable action) {
-        super.setTitleOverlayText(title, titleId, action);
-        if (storiesCell != null) {
-            storiesCell.setTitleOverlayText(title, titleId);
-        }
     }
 
     @Override
@@ -274,66 +259,108 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
 
         actionBar.setAddToContainer(false);
         actionBar.setCastShadows(false);
-        actionBar.setClipContent(true);
-        actionBar.setTitle(LocaleController.getString(R.string.FeedTitle));
-        actionBar.getTitlesContainer().setTranslationX(dp(4));
-        ThemeBind.actionBarTitleColor(actionBar, Theme.key_telegram_color_dialogsLogo, getResourceProvider());
-        actionBar.setTitleActionRunnable(this::onParentScrollToTop);
-
-        final ActionBarMenu menu = actionBar.createMenu();
-        menu.setTranslationX(-dp(5));
-        searchItem = menu.addItem(ITEM_SEARCH, R.drawable.outline_header_search);
-        searchItem.setContentDescription(LocaleController.getString(R.string.Search));
-        searchItem.setOnClickListener(v -> openSearch());
-        optionsItem = menu.addItem(ITEM_OPTIONS, R.drawable.ic_ab_other);
-        optionsItem.setContentDescription(LocaleController.getString(R.string.AccDescrMoreOptions));
-        optionsItem.setOnClickListener(v -> showItemOptions());
-        optionsItem.setOnLongClickListener(v -> {
-            showItemOptions();
-            return true;
+        actionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick() {
+            @Override
+            public void onItemClick(int id) {
+                if (id == ITEM_SEARCH) {
+                    openSearch();
+                } else if (id == ITEM_DONE) {
+                    setTabsEditing(false);
+                } else if (id == ITEM_FILTERS) {
+                    presentFragment(FeedFiltersActivity.ofFeed());
+                } else if (id == ITEM_CREATE_FOLDER) {
+                    presentFragment(FilterCreateActivity.ofFeed(null, null));
+                }
+            }
         });
 
-        doneItem = new ActionBarMenuItem(context, null, getThemedColor(Theme.key_actionBarDefaultSelector), getThemedColor(Theme.key_actionBarDefaultIcon), true);
-        doneItem.setText(LocaleController.getString(R.string.Done).toUpperCase());
-        if (doneItem.getTextView() != null) {
-            ThemeBind.textColor(doneItem.getTextView(), Theme.key_actionBarDefaultIcon, getResourceProvider());
-        }
-        ThemeBind.selectorBackground(doneItem, doneItem.getBackground(), null, ThemeBind.of(Theme.key_actionBarDefaultSelector), getResourceProvider());
-        actionBar.addView(doneItem, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP | Gravity.RIGHT, 0, 0, 10, 0));
-        doneItem.setOnClickListener(v -> setTabsEditing(false));
+        // the header of a chat: the avatar and the name on one glass, the buttons on another
+        avatarContainer = new ChatAvatarContainer(context, this, false, resourceProvider);
+        avatarContainer.setGlassMode();
+        avatarContainer.setClipChildren(false);
+        avatarContainer.setOnClickListener(v -> openFolderSettings());
+        actionBar.addView(avatarContainer, 0, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.MATCH_PARENT, Gravity.TOP | Gravity.LEFT, 0, 0, 100, 0));
+
+        final ActionBarMenu menu = actionBar.createMenu();
+        menu.bringToFront();
+        searchItem = menu.addItem(ITEM_SEARCH, R.drawable.outline_header_search, resourceProvider);
+        searchItem.setContentDescription(LocaleController.getString(R.string.Search));
+        optionsItem = menu.addItem(ITEM_OPTIONS, R.drawable.ic_ab_other, resourceProvider);
+        optionsItem.setContentDescription(LocaleController.getString(R.string.AccDescrMoreOptions));
+        optionsItem.addSubItem(ITEM_FILTERS, R.drawable.msg_customize, LocaleController.getString(R.string.FeedFilters));
+        optionsItem.addSubItem(ITEM_CREATE_FOLDER, R.drawable.msg_add, LocaleController.getString(R.string.FeedCreateFolder));
+        doneItem = menu.addItem(ITEM_DONE, LocaleController.getString(R.string.Done).toUpperCase());
+        doneItem.setVisibility(View.GONE);
+
+        final BaseFragmentSimpleGlass glass = getBaseSimpleGlass();
+        actionBar.setupGlass(glass.factory, BlurredBackgroundProviderImpl.topPanelChatActivity(resourceProvider));
+        actionBar.setMenuGlass(glass.menuFactory, glass.menuGlassSource);
+        actionBar.setMenuRise(dp(8));
+        optionsItem.setSubMenuOverlayProvider(this::getSimpleMenuOverlay);
+
         AndroidUtilities.removeFromParent(actionBar);
         root.addView(actionBar, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
         createSearchField(context);
-
-        storiesCell = new DialogStoriesCell(context, this, currentAccount, DialogStoriesCell.TYPE_FEED) {
-            @Override
-            public void onMiniListClicked() {
-                openFeedStories();
-            }
-        };
-        storiesCell.setActionBar(actionBar);
-        storiesCell.setMenuItemsOffset(dpf2(16.66f));
-        storiesCell.setProgressToCollapse(1f, false);
-        storiesCell.setTranslationY(-dp(DialogStoriesCell.HEIGHT_IN_DP + 8));
-        root.addView(storiesCell, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, DialogStoriesCell.HEIGHT_IN_DP));
+        updateFolderInfo();
         updateHeader();
     }
 
-    private void showItemOptions() {
-        final ItemOptions options = ItemOptions.makeOptions(this, optionsItem);
-        options.setColors(getThemedColor(Theme.key_actionBarDefaultTitle), getThemedColor(Theme.key_actionBarDefaultTitle));
-        options.setDimAlpha(0x08);
-        options.add(R.drawable.msg_edit, LocaleController.getString(R.string.FilterEditAll), () -> presentFragment(FiltersSetupActivity.ofFeed()));
-        options.show();
-        options.setTranslationY(-dp(64));
+    private void openFolderSettings() {
+        if (tabsView.isEditing()) {
+            return;
+        }
+        // without folders it is the screen of the first one
+        presentFragment(FilterCreateActivity.ofFeed(getFeed().getFolder(getFeed().getOpenedFolderId()), null));
+    }
+
+    /** The avatar, the name and the number of channels of the open folder. */
+    private void updateFolderInfo() {
+        if (avatarContainer == null) {
+            return;
+        }
+        final MessagesController.DialogFilter folder = getFeed().getFolder(getFeed().getOpenedFolderId());
+        final BackupImageView avatarView = avatarContainer.getAvatarImageView();
+        final SimpleTextView titleView = avatarContainer.getTitleTextView();
+        if (folder == null) {
+            avatarView.setImageDrawable(null);
+            avatarView.setVisibility(View.GONE);
+            avatarContainer.setTitle(LocaleController.getString(R.string.FeedTitle));
+        } else {
+            avatarView.setVisibility(View.VISIBLE);
+            getFeed().setFolderAvatar(avatarView, avatarDrawable, folder.id, folder.name);
+            final Paint.FontMetricsInt fontMetricsInt = titleView.getPaint().getFontMetricsInt();
+            titleView.setEmojiCacheType(folder.title_noanimate ? AnimatedEmojiDrawable.CACHE_TYPE_NOANIMATE_FOLDER : AnimatedEmojiDrawable.CACHE_TYPE_MESSAGES);
+            avatarContainer.setTitle(MessageObject.replaceAnimatedEmoji(Emoji.replaceEmoji(folder.name, fontMetricsInt, false), folder.entities, fontMetricsInt));
+        }
+        String subtitle = null;
+        switch (getConnectionsManager().getConnectionState()) {
+            case ConnectionsManager.ConnectionStateWaitingForNetwork:
+                subtitle = LocaleController.getString(R.string.WaitingForNetwork);
+                break;
+            case ConnectionsManager.ConnectionStateConnecting:
+                subtitle = LocaleController.getString(R.string.Connecting);
+                break;
+            case ConnectionsManager.ConnectionStateUpdating:
+                subtitle = LocaleController.getString(R.string.Updating);
+                break;
+            case ConnectionsManager.ConnectionStateConnectingToProxy:
+                subtitle = LocaleController.getString(R.string.ConnectingToProxy);
+                break;
+        }
+        if (subtitle == null && folder != null) {
+            subtitle = LocaleController.formatPluralString("Channels", folder.alwaysShow.size());
+        }
+        avatarContainer.setSubtitle(subtitle);
+        avatarContainer.getSubtitleTextView().setVisibility(subtitle == null ? View.GONE : View.VISIBLE);
+        avatarContainer.requestLayout();
     }
 
     private int getHeaderHeight() {
         return AndroidUtilities.statusBarHeight + ActionBar.getCurrentActionBarHeight();
     }
 
-    /** The background of the header, as {@link DialogsActivity} draws it over the list of chats. */
+    /** The background of the search field, as {@link DialogsActivity} draws it over the list of chats. */
     private class HeaderBackground extends View {
         private final BlurredBackgroundDrawable background;
 
@@ -382,50 +409,26 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
         }
     }
 
-    private void updateStories() {
-        if (storiesCell == null) {
-            return;
-        }
-        storiesCell.setFeedChannels(LocaleController.getString(R.string.FeedTitle), getOpenedChannels());
-        updateHeader();
-    }
-
     /** Everything that depends on the search, on the selected posts and on the editing of the tabs. */
     private void updateHeader() {
-        if (actionBar == null || tabsView == null || storiesCell == null) {
+        if (actionBar == null || tabsView == null || avatarContainer == null) {
             return;
         }
         final float search = searchVisible.getFloatValue();
-        final float headerAlpha = 1f - actionModeFactor;
-        final boolean hasStories = storiesCell.hasFeedStories();
 
         // the header with the actions for the selected posts belongs to the chat, it is under this one
-        headerBackground.setAlpha(headerAlpha);
+        final float headerAlpha = (1f - actionModeFactor) * (1f - search);
         actionBar.setAlpha(headerAlpha);
         actionBar.setVisibility(headerAlpha > 0 ? View.VISIBLE : View.INVISIBLE);
-
-        final float titleAlpha = 1f - MathUtils.clamp(search * 2f, 0f, 1f);
-        final float storiesAlpha = hasStories ? titleAlpha * headerAlpha : 0f;
-        storiesCell.setAlpha(storiesAlpha);
-        storiesCell.setVisibility(storiesAlpha > 0 ? View.VISIBLE : View.INVISIBLE);
-        final float titlesAlpha = hasStories ? 0f : titleAlpha;
-        final float titlesScale = 0.4f + 0.6f * titlesAlpha;
-        for (int i = 0; i < 2; i++) {
-            final View titles = i == 0 ? actionBar.getTitlesContainer() : actionBar.getAdditionalSubTitleOverlayContainer();
-            titles.setPivotX(i == 0 ? dp(20) : 0);
-            titles.setPivotY(i == 0 ? AndroidUtilities.statusBarHeight : -dp(30));
-            titles.setScaleX(titlesScale);
-            titles.setScaleY(titlesScale);
-            titles.setAlpha(titlesAlpha);
-            titles.setVisibility(titlesAlpha > 0 ? View.VISIBLE : View.INVISIBLE);
-        }
+        headerBackground.setAlpha(search);
+        headerBackground.setVisibility(search > 0 ? View.VISIBLE : View.INVISIBLE);
 
         final float done = doneVisible.getFloatValue();
-        FragmentFloatingButton.setAnimatedVisibility(searchItem, (1f - search) * (1f - done));
-        FragmentFloatingButton.setAnimatedVisibility(optionsItem, (1f - search) * (1f - done));
-        doneItem.setAlpha(done);
-        doneItem.setVisibility(done > 0 ? View.VISIBLE : View.GONE);
-        storiesCell.invalidate();
+        final float itemsAlpha = 1f - MathUtils.clamp(done * 2f, 0f, 1f);
+        final float doneAlpha = MathUtils.clamp(done * 2f - 1f, 0f, 1f);
+        FragmentFloatingButton.setAnimatedVisibility(searchItem, itemsAlpha);
+        FragmentFloatingButton.setAnimatedVisibility(optionsItem, itemsAlpha);
+        FragmentFloatingButton.setAnimatedVisibility(doneItem, doneAlpha);
 
         searchField.setAlpha(search);
         searchField.setTranslationY(-dp(4) * (1f - search));
@@ -436,8 +439,6 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
         final float tabsAlpha = hasTabs() ? 1f - search : 0f;
         tabsView.setAlpha(tabsAlpha);
         tabsView.setVisibility(tabsAlpha > 0 ? View.VISIBLE : View.GONE);
-        tabsFadeView.setAlpha(tabsAlpha);
-        tabsFadeView.setVisibility(tabsAlpha > 0 ? View.VISIBLE : View.GONE);
         root.invalidate();
 
         for (BaseFragment fragment : getParentLayout() != null ? getParentLayout().getFragmentStack() : new ArrayList<BaseFragment>()) {
@@ -453,14 +454,12 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
     }
 
     private void checkPositions() {
-        if (storiesCell == null) {
+        if (searchField == null) {
             return;
         }
         final int header = getHeaderHeight();
         final int bottom = Math.max(getNavigationBarHeight(), getKeyboardHeight());
-        setMargins(tabsView, header, 0);
-        setMargins(tabsFadeView, header, 0);
-        setMargins(storiesCell, header, 0);
+        setMargins(tabsView, BaseFragmentSimpleGlass.getPillGlassTop(AndroidUtilities.statusBarHeight) - dp(7), 0);
         setMargins(searchField, header - dp(DialogsActivity.SEARCH_FIELD_HEIGHT - 2), 0);
         if (searchListView.getPaddingTop() != header || searchListView.getPaddingBottom() != bottom) {
             searchListView.setPadding(0, header, 0, bottom);
@@ -563,11 +562,6 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
     }
 
     private void createTabs(Context context) {
-        tabsFadeView = new DialogsActivityTopBubblesFadeView(context);
-        tabsFadeView.setColor(getThemedColor(Theme.key_windowBackgroundWhite));
-        tabsFadeView.setPosition(dp(7), dp(DialogsActivity.FILTER_TABS_HEIGHT));
-        root.addView(tabsFadeView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 100, Gravity.TOP));
-
         tabsView = new FolderTabsView(context);
         tabsView.setDelegate(new FilterTabsView.FilterTabsViewDelegate() {
             @Override
@@ -625,12 +619,12 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
                 return !searching && actionModeFactor == 0;
             }
         });
-        final BlurredBackgroundDrawable background = getBaseSimpleGlass().factory.create(tabsView, BlurredBackgroundProviderImpl.topPanelTabs(resourceProvider));
+        final BlurredBackgroundDrawable background = getBaseSimpleGlass().factory.create(tabsView, BlurredBackgroundProviderImpl.topPanelChatActivity(resourceProvider));
         background.setRadius(dp(18));
         background.setPadding(dp(6.666f));
         tabsView.setPadding(0, dp(7), 0, dp(7));
         tabsView.setBlurredBackground(background);
-        root.addView(tabsView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP, 4, 0, 4, 0));
+        root.addView(tabsView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP, 0.334f, 0, 0.334f, 0));
     }
 
     @Nullable
@@ -691,15 +685,6 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
         if (folder == null) {
             return false;
         }
-        final ArrayList<Long> channels = getFeed().getChannels(folder.id);
-        boolean allMuted = true;
-        for (long dialogId : channels) {
-            if (!getMessagesController().isDialogMuted(dialogId, 0)) {
-                allMuted = false;
-                break;
-            }
-        }
-        final boolean muteAll = !allMuted;
         folderOptions = ItemOptions.makeOptions(this, tabView)
             .setScrimViewBackground(new Drawable() {
                 private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -731,12 +716,6 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
             })
             .addIf(getFeed().getFolders().size() > 1, R.drawable.tabs_reorder, LocaleController.getString(R.string.FilterReorder), () -> setTabsEditing(true))
             .add(R.drawable.msg_edit, LocaleController.getString(R.string.FilterEdit), () -> presentFragment(FilterCreateActivity.ofFeed(folder, null)))
-            .addIf(!channels.isEmpty(), muteAll ? R.drawable.msg_mute : R.drawable.msg_unmute, LocaleController.getString(muteAll ? R.string.FilterMuteAll : R.string.FilterUnmuteAll), () -> {
-                for (long dialogId : channels) {
-                    getNotificationsController().setDialogNotificationsSettings(dialogId, 0, muteAll ? NotificationsController.SETTING_MUTE_FOREVER : NotificationsController.SETTING_MUTE_UNMUTE);
-                }
-                BulletinFactory.createMuteBulletin(this, muteAll, channels.size(), null).show();
-            })
             .addIf(getFeed().getFolderUnreadCount(folder.id) > 0, R.drawable.msg_markread, LocaleController.getString(R.string.MarkAllAsRead), () -> getFeed().markFolderAsRead(folder.id))
             .add(R.drawable.msg_delete, LocaleController.getString(R.string.FilterDeleteItem), true, () -> showDeleteAlert(folder))
             .setDimAlpha(0x60)
@@ -786,8 +765,9 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
 
     private void onPageChanged() {
         actionModeFactor = 0;
-        updateStories();
+        updateFolderInfo();
         updateHeader();
+        updateStatusBar();
         if (tabsView != null) {
             tabsView.checkTabsCounter();
         }
@@ -1005,19 +985,6 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
         protected void dispatchDraw(@NonNull Canvas canvas) {
             glassEngine.invalidate();
             super.dispatchDraw(canvas);
-        }
-
-        @Override
-        protected boolean drawChild(@NonNull Canvas canvas, View child, long drawingTime) {
-            final boolean result = super.drawChild(canvas, child, drawingTime);
-            if (child == headerBackground && getParentLayout() != null) {
-                final float search = searchVisible.getFloatValue();
-                final int alpha = (int) (255 * headerBackground.getAlpha() * (1f - search) * (1f - search));
-                if (alpha > 0) {
-                    getParentLayout().drawHeaderShadow(canvas, alpha, getHeaderHeight());
-                }
-            }
-            return result;
         }
 
         private boolean canSwipe(MotionEvent ev) {
@@ -1297,6 +1264,7 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
     public void didReceivedNotification(int id, int account, Object... args) {
         if (id == NotificationCenter.feedFoldersUpdated) {
             updateTabs(true);
+            updateFolderInfo();
             checkPage();
         } else if (id == NotificationCenter.feedFiltersUpdated) {
             onFiltersChanged();
@@ -1306,8 +1274,8 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
             }
         } else if (id == NotificationCenter.dialogsNeedReload) {
             checkPage();
-        } else if (id == NotificationCenter.storiesUpdated || id == NotificationCenter.storiesReadUpdated) {
-            updateStories();
+        } else if (id == NotificationCenter.didUpdateConnectionState) {
+            updateFolderInfo();
         }
     }
 
@@ -1457,6 +1425,7 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
         searchField.setCloseButtonVisible(value);
         searchVisible.setValue(value, true);
         updateHeader();
+        updateStatusBar();
     }
 
     private void updateSearch() {
@@ -1561,7 +1530,7 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
             resumed = true;
             updateTabs(false);
             checkPage();
-            updateStories();
+            updateFolderInfo();
             resumePage(page);
         }
     }
@@ -1616,15 +1585,19 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
         root = null;
         pagesLayout = null;
         tabsView = null;
-        storiesCell = null;
+        avatarContainer = null;
         searchField = null;
         searchAdapter = null;
         shownFolders.clear();
     }
 
+    private void updateStatusBar() {
+        NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.needCheckSystemBarColors, true);
+    }
+
     @Override
     public boolean isLightStatusBar() {
-        if (actionModeFactor > 0 && getChat() != null) {
+        if (!searching && getChat() != null) {
             return getChat().isLightStatusBar();
         }
         return ColorUtils.calculateLuminance(getThemedColor(Theme.key_windowBackgroundWhite)) > 0.7f;
@@ -1659,12 +1632,6 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
     public void onThemeColorsChanged() {
         final ChatActivity chat = getChat();
         super.onThemeColorsChanged();
-        if (tabsFadeView != null) {
-            tabsFadeView.setColor(getThemedColor(Theme.key_windowBackgroundWhite));
-        }
-        if (storiesCell != null) {
-            storiesCell.updateColors();
-        }
         if (chat != null) {
             chat.onThemeColorsChanged();
         }

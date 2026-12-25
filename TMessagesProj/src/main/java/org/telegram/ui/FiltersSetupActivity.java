@@ -33,7 +33,6 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.Emoji;
-import org.telegram.messenger.FeedController;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MessageObject;
@@ -87,22 +86,6 @@ public class FiltersSetupActivity extends BaseFragment implements NotificationCe
     private boolean orderChanged;
 
     private boolean ignoreUpdates;
-
-    /** folders of the feed: only channels, kept on this device */
-    private boolean isFeed;
-    public static FiltersSetupActivity ofFeed() {
-        final FiltersSetupActivity fragment = new FiltersSetupActivity();
-        fragment.isFeed = true;
-        return fragment;
-    }
-
-    private ArrayList<MessagesController.DialogFilter> getFolders() {
-        return isFeed ? FeedController.getInstance(currentAccount).getFolders() : getMessagesController().dialogFilters;
-    }
-
-    private FilterCreateActivity editFolder(MessagesController.DialogFilter filter) {
-        return isFeed ? FilterCreateActivity.ofFeed(filter, null) : new FilterCreateActivity(filter);
-    }
 
     private boolean highlightTags;
     public FiltersSetupActivity highlightTags() {
@@ -473,7 +456,7 @@ public class FiltersSetupActivity extends BaseFragment implements NotificationCe
             int newId = currentFilter == null ? -1 : currentFilter.id;
             boolean animated = oldId != newId;
 
-            final int color = getMessagesController().folderTags && !isFeed ? filter.color : -1;
+            final int color = getMessagesController().folderTags ? filter.color : -1;
             if (color >= 0 && filter.color != lastAppliedColor) {
                 ThemeBind.fillBackground(colorImageView, Theme.createCircleDrawable(dp(22), getThemedColor(Theme.keys_avatar_nameInMessage[(lastAppliedColor = color) % Theme.keys_avatar_nameInMessage.length])), ThemeBind.of(Theme.keys_avatar_nameInMessage[(lastAppliedColor = color) % Theme.keys_avatar_nameInMessage.length]), FiltersSetupActivity.this.getResourceProvider());
             }
@@ -548,7 +531,7 @@ public class FiltersSetupActivity extends BaseFragment implements NotificationCe
                 if (info.length() != 0) {
                     info.append(", ");
                 }
-                info.append(LocaleController.formatPluralString(isFeed ? "Channels" : "Exception", filter.alwaysShow.size() + filter.neverShow.size()));
+                info.append(LocaleController.formatPluralString("Exception", filter.alwaysShow.size() + filter.neverShow.size()));
             }
             if (info.length() == 0) {
                 info.append(LocaleController.getString(R.string.FilterNoChats));
@@ -640,10 +623,6 @@ public class FiltersSetupActivity extends BaseFragment implements NotificationCe
     @Override
     public boolean onFragmentCreate() {
         updateRows(false);
-        if (isFeed) {
-            getNotificationCenter().addWeakObserver(this, NotificationCenter.feedFoldersUpdated);
-            return super.onFragmentCreate();
-        }
         getMessagesController().loadRemoteFilters(true);
         getNotificationCenter().addWeakObserver(this, NotificationCenter.dialogFiltersUpdated);
         getNotificationCenter().addWeakObserver(this, NotificationCenter.suggestedFiltersLoaded);
@@ -678,9 +657,9 @@ public class FiltersSetupActivity extends BaseFragment implements NotificationCe
         items.clear();
 
         ArrayList<TLRPC.TL_dialogFilterSuggested> suggestedFilters = getMessagesController().suggestedFilters;
-        ArrayList<MessagesController.DialogFilter> dialogFilters = isFeed ? getFolders() : getMessagesController().getDialogFilters();
+        ArrayList<MessagesController.DialogFilter> dialogFilters = getMessagesController().getDialogFilters();
         items.add(ItemInner.asHint());
-        if (!isFeed && !suggestedFilters.isEmpty() && dialogFilters.size() < 10) {
+        if (!suggestedFilters.isEmpty() && dialogFilters.size() < 10) {
             int start = items.size();
             items.add(ItemInner.asHeader(LocaleController.getString(R.string.FilterRecommended)));
             for (int i = 0; i < suggestedFilters.size(); ++i) {
@@ -695,26 +674,20 @@ public class FiltersSetupActivity extends BaseFragment implements NotificationCe
             filtersStartPosition = items.size();
             for (int i = 0; i < dialogFilters.size(); ++i) {
                 items.add(ItemInner.asFilter(dialogFilters.get(i)));
-                if (!isFeed && MessagesController.getInstance(currentAccount).folderTags && dialogFilters.get(i).color >= 0) {
+                if (MessagesController.getInstance(currentAccount).folderTags && dialogFilters.get(i).color >= 0) {
                     loadedColors = true;
                 }
             }
             filtersSectionEnd = items.size();
 
-            if (listView != null) listView.forcedSections.add(AndroidUtilities.pack(filtersSectionStart, filtersSectionEnd - 1 + (isFeed || dialogFilters.size() < getMessagesController().config.dialogFiltersLimitPremium.get() ? 1 : 0)));
+            if (listView != null) listView.forcedSections.add(AndroidUtilities.pack(filtersSectionStart, filtersSectionEnd - 1 + (dialogFilters.size() < getMessagesController().config.dialogFiltersLimitPremium.get() ? 1 : 0)));
         } else {
             filtersSectionStart = filtersSectionEnd = -1;
         }
-        if (isFeed || dialogFilters.size() < getMessagesController().config.dialogFiltersLimitPremium.get()) {
+        if (dialogFilters.size() < getMessagesController().config.dialogFiltersLimitPremium.get()) {
             items.add(ItemInner.asButton(LocaleController.getString(R.string.CreateNewFilter)));
         }
         items.add(ItemInner.asShadow(null));
-        if (isFeed) {
-            items.add(ItemInner.asFeedFilters(LocaleController.getString(R.string.FeedFilters)));
-            items.add(ItemInner.asShadow(null));
-            notifyRowsChanged(animated);
-            return;
-        }
         folderTagsPosition = items.size();
         showTagsRow = items.size();
         items.add(ItemInner.asCheck(LocaleController.getString(R.string.FolderShowTags)));
@@ -722,10 +695,6 @@ public class FiltersSetupActivity extends BaseFragment implements NotificationCe
             presentFragment(new PremiumPreviewFragment("settings"));
         }) : LocaleController.getString(R.string.FolderShowTagsInfo)));
 
-        notifyRowsChanged(animated);
-    }
-
-    private void notifyRowsChanged(boolean animated) {
         if (adapter != null) {
             if (animated) {
                 adapter.setItems(oldItems, items);
@@ -737,7 +706,6 @@ public class FiltersSetupActivity extends BaseFragment implements NotificationCe
 
     @Override
     public void onFragmentDestroy() {
-        getNotificationCenter().removeObserver(this, NotificationCenter.feedFoldersUpdated);
         getNotificationCenter().removeObserver(this, NotificationCenter.dialogFiltersUpdated);
         getNotificationCenter().removeObserver(this, NotificationCenter.suggestedFiltersLoaded);
         saveFiltersOrder(null);
@@ -752,13 +720,6 @@ public class FiltersSetupActivity extends BaseFragment implements NotificationCe
             return;
         }
         orderChanged = false;
-        if (isFeed) {
-            FeedController.getInstance(currentAccount).onFoldersReordered();
-            if (done != null) {
-                done.run();
-            }
-            return;
-        }
         getNotificationCenter().postNotificationName(NotificationCenter.dialogFiltersUpdated);
         getMessagesStorage().saveDialogFiltersOrder();
         TLRPC.TL_messages_updateDialogFiltersOrder req = new TLRPC.TL_messages_updateDialogFiltersOrder();
@@ -804,9 +765,7 @@ public class FiltersSetupActivity extends BaseFragment implements NotificationCe
             public boolean onTouchEvent(MotionEvent e) {
                 if (e.getAction() == MotionEvent.ACTION_UP || e.getAction() == MotionEvent.ACTION_CANCEL) {
                     AndroidUtilities.runOnUIThread(() -> {
-                        if (!isFeed) {
-                            getMessagesController().lockFiltersInternal();
-                        }
+                        getMessagesController().lockFiltersInternal();
                     }, 250);
                 }
                 return super.onTouchEvent(e);
@@ -866,10 +825,8 @@ public class FiltersSetupActivity extends BaseFragment implements NotificationCe
                 if (filter.locked) {
                     showDialog(new LimitReachedBottomSheet(this, context, LimitReachedBottomSheet.TYPE_FOLDERS, currentAccount, null));
                 } else {
-                    presentFragment(editFolder(filter));
+                    presentFragment(new FilterCreateActivity(filter));
                 }
-            } else if (item.feedFilters) {
-                presentFragment(FeedFiltersActivity.ofFeed());
             } else if (item.viewType == VIEW_TYPE_BUTTON) {
                 createFolder(getParentLayout());
             }
@@ -893,12 +850,6 @@ public class FiltersSetupActivity extends BaseFragment implements NotificationCe
     }
 
     public void createFolder(INavigationLayout navigationLayout) {
-        if (isFeed) {
-            if (navigationLayout != null) {
-                navigationLayout.presentFragment(editFolder(null));
-            }
-            return;
-        }
         final int count = getMessagesController().getDialogFilters().size();
         if (
             count - 1 >= getMessagesController().config.dialogFiltersLimitDefault.get() && !getUserConfig().isPremium() ||
@@ -939,7 +890,7 @@ public class FiltersSetupActivity extends BaseFragment implements NotificationCe
                 return;
             }
             updateRows(true);
-        } else if (id == NotificationCenter.suggestedFiltersLoaded || id == NotificationCenter.feedFoldersUpdated) {
+        } else if (id == NotificationCenter.suggestedFiltersLoaded) {
             updateRows(true);
         }
     }
@@ -962,7 +913,6 @@ public class FiltersSetupActivity extends BaseFragment implements NotificationCe
         CharSequence text;
         MessagesController.DialogFilter filter;
         int filterColor;
-        boolean feedFilters;
         TLRPC.TL_dialogFilterSuggested suggested;
 
         public static ItemInner asHeader(CharSequence text) {
@@ -987,11 +937,6 @@ public class FiltersSetupActivity extends BaseFragment implements NotificationCe
         public static ItemInner asButton(CharSequence text) {
             ItemInner i = new ItemInner(VIEW_TYPE_BUTTON);
             i.text = text;
-            return i;
-        }
-        public static ItemInner asFeedFilters(CharSequence text) {
-            ItemInner i = asButton(text);
-            i.feedFilters = true;
             return i;
         }
         public static ItemInner asSuggested(TLRPC.TL_dialogFilterSuggested suggested) {
@@ -1087,7 +1032,7 @@ public class FiltersSetupActivity extends BaseFragment implements NotificationCe
                             if (filter.locked) {
                                 showDialog(new LimitReachedBottomSheet(FiltersSetupActivity.this, mContext, LimitReachedBottomSheet.TYPE_FOLDERS, currentAccount, null));
                             } else {
-                                presentFragment(editFolder(filter));
+                                presentFragment(new FilterCreateActivity(filter));
                             }
                         });
                         options.add(R.drawable.msg_delete, LocaleController.getString(R.string.FilterDeleteItem), true, () -> {
@@ -1103,10 +1048,6 @@ public class FiltersSetupActivity extends BaseFragment implements NotificationCe
                             builder.setMessage(LocaleController.getString(R.string.FilterDeleteAlert));
                             builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
                             builder.setPositiveButton(LocaleController.getString(R.string.Delete), (dialog2, which2) -> {
-                                if (isFeed) {
-                                    FeedController.getInstance(currentAccount).removeFolder(filter);
-                                    return;
-                                }
                                 AlertDialog progressDialog = null;
                                 if (getParentActivity() != null) {
                                     progressDialog = new AlertDialog(getParentActivity(), AlertDialog.ALERT_TYPE_SPINNER);
@@ -1250,12 +1191,6 @@ public class FiltersSetupActivity extends BaseFragment implements NotificationCe
                 }
                 case VIEW_TYPE_BUTTON: {
                     TextCell textCell = (TextCell) holder.itemView;
-                    if (item.feedFilters) {
-                        final Drawable icon = mContext.getResources().getDrawable(R.drawable.msg_customize).mutate();
-                        icon.setColorFilter(new PorterDuffColorFilter(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText2), PorterDuff.Mode.MULTIPLY));
-                        textCell.setTextAndIcon(item.text + "", icon, false);
-                        break;
-                    }
 
                     Drawable drawable1 = mContext.getResources().getDrawable(R.drawable.poll_add_circle);
                     Drawable drawable2 = mContext.getResources().getDrawable(R.drawable.poll_add_plus);
@@ -1304,7 +1239,7 @@ public class FiltersSetupActivity extends BaseFragment implements NotificationCe
             int temp = from.filter.order;
             from.filter.order = to.filter.order;
             to.filter.order = temp;
-            ArrayList<MessagesController.DialogFilter> filters = getFolders();
+            ArrayList<MessagesController.DialogFilter> filters = getMessagesController().dialogFilters;
             try {
                 filters.set(fromPosition - filtersStartPosition, to.filter);
                 filters.set(toPosition - filtersStartPosition, from.filter);
@@ -1314,7 +1249,7 @@ public class FiltersSetupActivity extends BaseFragment implements NotificationCe
         }
 
         public void moveElementToStart(int index) {
-            ArrayList<MessagesController.DialogFilter> filters = getFolders();
+            ArrayList<MessagesController.DialogFilter> filters = getMessagesController().dialogFilters;
             if (index < 0 || index >= filters.size()) {
                 return;
             }
@@ -1365,7 +1300,7 @@ public class FiltersSetupActivity extends BaseFragment implements NotificationCe
         };
 
         private void resetDefaultPosition() {
-            if (isFeed || UserConfig.getInstance(UserConfig.selectedAccount).isPremium()) {
+            if (UserConfig.getInstance(UserConfig.selectedAccount).isPremium()) {
                 return;
             }
             ArrayList<MessagesController.DialogFilter> filters = getMessagesController().getDialogFilters();

@@ -478,7 +478,23 @@ public class FeedFilters {
         }
         final String normalized = normalizeText(text);
         for (int i = 0; i < words.size(); i++) {
-            if (normalized.contains(normalizeText(words.get(i)))) {
+            if (hasWholeWord(normalized, normalizeText(words.get(i)))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The word is not a part of a longer one: "кот" is not in "который". */
+    private static boolean hasWholeWord(String text, String word) {
+        if (word.isEmpty()) {
+            return false;
+        }
+        for (int start = text.indexOf(word); start >= 0; start = text.indexOf(word, start + 1)) {
+            final int end = start + word.length();
+            final boolean startsWord = start == 0 || !Character.isLetterOrDigit(word.charAt(0)) || !Character.isLetterOrDigit(text.charAt(start - 1));
+            final boolean endsWord = end == text.length() || !Character.isLetterOrDigit(word.charAt(word.length() - 1)) || !Character.isLetterOrDigit(text.charAt(end));
+            if (startsWord && endsWord) {
                 return true;
             }
         }

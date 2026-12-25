@@ -6,8 +6,10 @@ import static org.telegram.messenger.AndroidUtilities.dpf2;
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
+import android.app.Dialog;
 import android.content.Context;
 import android.content.DialogInterface;
+import android.content.Intent;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -54,7 +56,9 @@ import org.telegram.messenger.ChatObject;
 import org.telegram.messenger.DialogObject;
 import org.telegram.messenger.Emoji;
 import org.telegram.messenger.FeedController;
+import org.telegram.messenger.FileLoader;
 import org.telegram.messenger.FileLog;
+import org.telegram.messenger.ImageLocation;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.MessagesController;
@@ -82,6 +86,8 @@ import org.telegram.ui.Components.AnimatedColor;
 import org.telegram.ui.Components.AnimatedEmojiDrawable;
 import org.telegram.ui.Components.AnimatedEmojiSpan;
 import org.telegram.ui.Components.AnimatedTextView;
+import org.telegram.ui.Components.AvatarDrawable;
+import org.telegram.ui.Components.BackupImageView;
 import org.telegram.ui.Components.BottomSheetWithRecyclerListView;
 import org.telegram.ui.Components.Bulletin;
 import org.telegram.ui.Components.BulletinFactory;
@@ -92,6 +98,7 @@ import org.telegram.ui.Components.EditTextEmoji;
 import org.telegram.ui.Components.EditTextSuggestionsFix;
 import org.telegram.ui.Components.EmojiView;
 import org.telegram.ui.Components.FolderBottomSheet;
+import org.telegram.ui.Components.ImageUpdater;
 import org.telegram.ui.Stories.recorder.HintView2;
 import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
@@ -107,6 +114,7 @@ import org.telegram.ui.Components.Text;
 import org.telegram.ui.Components.UndoView;
 import org.telegram.ui.Components.spoilers.SpoilersTextView;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Collections;
@@ -242,6 +250,9 @@ public class FilterCreateActivity extends BaseFragment {
 
     @Override
     public boolean onFragmentCreate() {
+        if (isFeed) {
+            createImageUpdater();
+        }
         updateRows();
         return super.onFragmentCreate();
     }
@@ -278,6 +289,111 @@ public class FilterCreateActivity extends BaseFragment {
         if (requestingInvitesReqId != 0) {
             getConnectionsManager().cancelRequest(requestingInvitesReqId, true);
         }
+        if (imageUpdater != null) {
+            imageUpdater.clear();
+        }
+    }
+
+    // the photo of a folder of the feed: only a file on this device, it is not uploaded
+
+    private ImageUpdater imageUpdater;
+    private BackupImageView avatarImage;
+    private final AvatarDrawable avatarDrawable = new AvatarDrawable();
+    private boolean photoChanged;
+    private File newPhoto;
+
+    private void createImageUpdater() {
+        imageUpdater = new ImageUpdater(false, ImageUpdater.FOR_TYPE_GROUP, false);
+        imageUpdater.parentFragment = this;
+        imageUpdater.setUploadAfterSelect(false);
+        imageUpdater.setDelegate((photo, video, videoStartTimestamp, videoPath, bigSize, smallSize, isVideo, emojiMarkup) -> {
+            if (bigSize != null) {
+                setPhoto(FileLoader.getInstance(currentAccount).getPathToAttach(bigSize, true));
+            }
+        });
+    }
+
+    private void openPhotoMenu() {
+        if (nameEditTextCell != null) {
+            nameEditTextCell.editTextEmoji.hidePopup(true);
+            nameEditTextCell.editTextEmoji.closeKeyboard();
+        }
+        final boolean hasPhoto = photoChanged ? newPhoto != null : FeedController.getInstance(currentAccount).getFolderPhoto(filter.id) != null;
+        // a photo that is there can be removed, the menu with the gallery has no such item
+        imageUpdater.setSearchAvailable(true, !hasPhoto);
+        imageUpdater.openMenu(hasPhoto, () -> setPhoto(null), null, ImageUpdater.TYPE_DEFAULT);
+    }
+
+    private void setPhoto(@Nullable File file) {
+        newPhoto = file;
+        photoChanged = true;
+        updateFeedAvatar();
+        checkDoneButton(true);
+    }
+
+    private void updateFeedAvatar() {
+        if (avatarImage == null) {
+            return;
+        }
+        if (!photoChanged) {
+            FeedController.getInstance(currentAccount).setFolderAvatar(avatarImage, avatarDrawable, filter.id, newFilterName);
+            return;
+        }
+        FeedController.setFolderAvatar(avatarDrawable, filter.id, newFilterName);
+        if (newPhoto != null) {
+            avatarImage.setImage(ImageLocation.getForPath(newPhoto.getAbsolutePath()), "50_50", avatarDrawable, null);
+        } else {
+            avatarImage.setImageDrawable(avatarDrawable);
+        }
+        avatarImage.invalidate();
+    }
+
+    /** The avatar and the name in one row, as on the screen where a channel is edited. */
+    private void setupFeedNameCell(EditEmojiTextCell cell, EditTextCaption editText) {
+        final int side = LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT;
+        avatarImage = new BackupImageView(cell.getContext());
+        avatarImage.setRoundRadius(dp(32));
+        cell.addView(avatarImage, LayoutHelper.createFrame(64, 64, Gravity.TOP | side, LocaleController.isRTL ? 0 : 16, 12, LocaleController.isRTL ? 16 : 0, 8));
+        cell.editTextEmoji.setLayoutParams(LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, LocaleController.isRTL ? 5 : 96, 0, LocaleController.isRTL ? 96 : 5, 0));
+        editText.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18);
+        editText.setGravity(Gravity.CENTER_VERTICAL | side);
+        editText.setPadding(LocaleController.isRTL ? dp(40) : 0, 0, LocaleController.isRTL ? 0 : dp(40), dp(11));
+        updateFeedAvatar();
+    }
+
+    @Override
+    public void onPause() {
+        super.onPause();
+        if (imageUpdater != null) {
+            imageUpdater.onPause();
+        }
+    }
+
+    @Override
+    public void dismissCurrentDialog() {
+        if (imageUpdater != null && imageUpdater.dismissCurrentDialog(visibleDialog)) {
+            return;
+        }
+        super.dismissCurrentDialog();
+    }
+
+    @Override
+    public boolean dismissDialogOnPause(Dialog dialog) {
+        return (imageUpdater == null || imageUpdater.dismissDialogOnPause(dialog)) && super.dismissDialogOnPause(dialog);
+    }
+
+    @Override
+    public void onRequestPermissionsResultFragment(int requestCode, String[] permissions, int[] grantResults) {
+        if (imageUpdater != null) {
+            imageUpdater.onRequestPermissionsResultFragment(requestCode, permissions, grantResults);
+        }
+    }
+
+    @Override
+    public void onActivityResultFragment(int requestCode, int resultCode, Intent data) {
+        if (imageUpdater != null) {
+            imageUpdater.onActivityResult(requestCode, resultCode, data);
+        }
     }
 
     private void updateRows() {
@@ -293,7 +409,7 @@ public class FilterCreateActivity extends BaseFragment {
         oldItems.addAll(items);
 
         items.clear();
-        items.add(ItemInner.asAnimatedHeader(LocaleController.getString(R.string.FilterNameHeader), hasAnimatedEmojis(newFilterName) ? LocaleController.getString(newFilterAnimations ? R.string.FilterNameAnimationsDisable : R.string.FilterNameAnimationsEnable) : null, v -> {
+        if (!isFeed) items.add(ItemInner.asAnimatedHeader(LocaleController.getString(R.string.FilterNameHeader), hasAnimatedEmojis(newFilterName) ? LocaleController.getString(newFilterAnimations ? R.string.FilterNameAnimationsDisable : R.string.FilterNameAnimationsEnable) : null, v -> {
             newFilterAnimations = !newFilterAnimations;
             if (nameHeaderCell != null) {
                 nameHeaderCell.rightTextView.setText(hasAnimatedEmojis(newFilterName) ? LocaleController.getString(newFilterAnimations ? R.string.FilterNameAnimationsDisable : R.string.FilterNameAnimationsEnable) : null);
@@ -312,8 +428,11 @@ public class FilterCreateActivity extends BaseFragment {
         }));
         nameRow = items.size();
         items.add(ItemInner.asEdit());
+        if (isFeed) {
+            items.add(ItemInner.asButton(R.drawable.msg_addphoto, LocaleController.getString(R.string.FeedFolderPhoto), false).whenClicked(v -> openPhotoMenu()));
+        }
         items.add(ItemInner.asShadow(null));
-        items.add(ItemInner.asHeader(LocaleController.getString(R.string.FilterInclude)));
+        items.add(ItemInner.asHeader(LocaleController.getString(isFeed ? R.string.FeedFolderChannels : R.string.FilterInclude)));
         items.add(ItemInner.asButton(R.drawable.msg2_chats_add, LocaleController.getString(isFeed ? R.string.FeedAddChannels : R.string.FilterAddChats), false).whenClicked(v -> selectChatsFor(true)));
 
         if ((newFilterFlags & MessagesController.DIALOG_FILTER_FLAG_CONTACTS) != 0) {
@@ -434,6 +553,8 @@ public class FilterCreateActivity extends BaseFragment {
         simpleActionBar.setBackButtonImage(R.drawable.ic_ab_back);
         if (creatingNew) {
             simpleActionBar.setTitle(LocaleController.getString(R.string.FilterNew));
+        } else if (isFeed) {
+            simpleActionBar.setTitle(LocaleController.getString(R.string.FeedFolderEdit));
         } else {
             Paint.FontMetricsInt fontMetricsInt = simpleActionBar.getTitleFontMetricsInt();
             CharSequence title = filter.name;
@@ -962,6 +1083,9 @@ public class FilterCreateActivity extends BaseFragment {
     public void onResume() {
         super.onResume();
         updateRows();
+        if (imageUpdater != null) {
+            imageUpdater.onResume();
+        }
 
         if (showBulletinOnResume != null) {
             showBulletinOnResume.run();
@@ -1120,6 +1244,11 @@ public class FilterCreateActivity extends BaseFragment {
             filter.entities = entities;
             filter.title_noanimate = !newFilterAnimations;
             filter.alwaysShow = new ArrayList<>(newAlwaysShow);
+            if (photoChanged) {
+                photoChanged = false;
+                FeedController.getInstance(currentAccount).setFolderPhoto(filter.id, newPhoto);
+                newPhoto = null;
+            }
             FeedController.getInstance(currentAccount).saveFolder(filter);
             hasUserChanged = false;
             creatingNew = false;
@@ -1326,7 +1455,7 @@ public class FilterCreateActivity extends BaseFragment {
                 hasUserChanged = true;
             }
         }
-        if (filter.title_noanimate != (!newFilterAnimations)) {
+        if (filter.title_noanimate != (!newFilterAnimations) || photoChanged) {
             return true;
         }
         if (!TextUtils.equals(filter.name, newFilterName)) {
@@ -1540,7 +1669,7 @@ public class FilterCreateActivity extends BaseFragment {
                     break;
                 }
                 case VIEW_TYPE_EDIT: {
-                    EditEmojiTextCell cell = nameEditTextCell = new EditEmojiTextCell(mContext, (SizeNotifierFrameLayout) fragmentView, LocaleController.getString(R.string.FilterNameHint), false, MAX_NAME_LENGTH, EditTextEmoji.STYLE_GIFT, resourceProvider) {
+                    EditEmojiTextCell cell = nameEditTextCell = new EditEmojiTextCell(mContext, (SizeNotifierFrameLayout) fragmentView, LocaleController.getString(R.string.FilterNameHint), false, MAX_NAME_LENGTH, isFeed ? EditTextEmoji.STYLE_FRAGMENT : EditTextEmoji.STYLE_GIFT, resourceProvider) {
                         @Override
                         public int emojiCacheType() {
                             return AnimatedEmojiDrawable.CACHE_TYPE_TOGGLEABLE_EDIT;
@@ -1571,7 +1700,9 @@ public class FilterCreateActivity extends BaseFragment {
                                 if (nameHeaderCell != null) {
                                     nameHeaderCell.rightTextView.setText(hasAnimatedEmojis(newFilterName) ? LocaleController.getString(newFilterAnimations ? R.string.FilterNameAnimationsDisable : R.string.FilterNameAnimationsEnable) : null);
                                 }
-                                if (creatingNew && TextUtils.isEmpty(newFilterName)) {
+                                if (isFeed) {
+                                    updateFeedAvatar();
+                                } else if (creatingNew && TextUtils.isEmpty(newFilterName)) {
                                     simpleActionBar.setTitle(LocaleController.getString(R.string.FilterNew));
                                 } else {
                                     simpleActionBar.setTitle(AnimatedEmojiSpan.cloneSpans(newFilterName, -1, simpleActionBar.getTitleFontMetricsInt()));
@@ -1580,7 +1711,11 @@ public class FilterCreateActivity extends BaseFragment {
                             checkDoneButton(true);
                         }
                     });
-                    editText.setPadding(dp(23 - 16), editText.getPaddingTop(), editText.getPaddingRight(), editText.getPaddingBottom());
+                    if (isFeed) {
+                        setupFeedNameCell(cell, editText);
+                    } else {
+                        editText.setPadding(dp(23 - 16), editText.getPaddingTop(), editText.getPaddingRight(), editText.getPaddingBottom());
+                    }
                     cell.editTextEmoji.getEditText().setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
                     view = cell;
                     break;
