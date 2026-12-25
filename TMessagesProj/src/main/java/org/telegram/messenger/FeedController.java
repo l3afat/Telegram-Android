@@ -4,12 +4,14 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.text.TextUtils;
 import android.util.Base64;
+import android.util.SparseArray;
 
 import androidx.annotation.Nullable;
 import androidx.collection.LongSparseArray;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.SerializedData;
 import org.telegram.tgnet.TLRPC;
 
@@ -17,6 +19,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
+import java.util.TreeSet;
 
 /**
  * Folders of the feed ("Лента") and what is known about their channels. All of it lives only on this device.
@@ -27,6 +30,7 @@ public class FeedController extends BaseController implements NotificationCenter
 
     private static final String KEY_FOLDERS = "folders";
     private static final String KEY_CHANNEL = "channel_";
+    private static final String KEY_FILTERS = "filters";
 
     private static final FeedController[] Instance = new FeedController[UserConfig.MAX_ACCOUNT_COUNT];
 
@@ -54,9 +58,17 @@ public class FeedController extends BaseController implements NotificationCenter
         /** Pairs (from exclusive, to inclusive), ascending: posts first read outside the feed. */
         final ArrayList<int[]> hidden = new ArrayList<>();
 
-        // not stored, see updateOldUnread
+        /** Added before Telegram told about its posts, so the boundary is not known yet: the channel waits outside the feed. */
+        boolean pending;
+
+        // not stored
         int lastReadMax = -1;
         int lastUnread;
+        /** The unread posts up to this id are checked by the filters. */
+        int filterChecked;
+        int filterCheckedCount;
+        /** Folder's id to the ids of the unread posts that its filters hide. */
+        final SparseArray<TreeSet<Integer>> filtered = new SparseArray<>();
 
         Channel(long dialogId) {
             this.dialogId = dialogId;
@@ -69,6 +81,7 @@ public class FeedController extends BaseController implements NotificationCenter
                 if (i > 0) sb.append(',');
                 sb.append(hidden.get(i)[0]).append('-').append(hidden.get(i)[1]);
             }
+            sb.append(';').append(pending ? 1 : 0);
             return sb.toString();
         }
 
@@ -84,7 +97,16 @@ public class FeedController extends BaseController implements NotificationCenter
                     channel.hidden.add(new int[]{Integer.parseInt(range.substring(0, separator)), Integer.parseInt(range.substring(separator + 1))});
                 }
             }
+            channel.dropOldest();
+            channel.pending = parts.length > 4 ? "1".equals(parts[4]) : channel.boundary == 0 && channel.known == 0;
             return channel;
+        }
+
+        /** Hidden posts at the very beginning of the feed's part of the channel are the same as posts before the boundary. */
+        void dropOldest() {
+            while (!hidden.isEmpty() && hidden.get(0)[0] <= boundary) {
+                boundary = Math.max(boundary, hidden.remove(0)[1]);
+            }
         }
     }
 
@@ -104,7 +126,9 @@ public class FeedController extends BaseController implements NotificationCenter
     private final ArrayList<MessagesController.DialogFilter> folders = new ArrayList<>();
     private final LongSparseArray<Channel> channels = new LongSparseArray<>();
     private final HashMap<Integer, Position> positions = new HashMap<>();
+    private final FeedFilters filters = new FeedFilters(this);
     private int openedFolderId;
+    private final HashSet<Long> requestedDialogs = new HashSet<>();
 
     private FeedController(int num) {
         super(num);
@@ -114,6 +138,9 @@ public class FeedController extends BaseController implements NotificationCenter
             getNotificationCenter().addObserver(this, NotificationCenter.dialogsNeedReload);
             getNotificationCenter().addObserver(this, NotificationCenter.dialogsUnreadCounterChanged);
             getNotificationCenter().addObserver(this, NotificationCenter.messagesRead);
+            getNotificationCenter().addObserver(this, NotificationCenter.messagesDidLoad);
+            getNotificationCenter().addObserver(this, NotificationCenter.loadingMessagesFailed);
+            loadChats();
             reconcile();
         });
     }
@@ -123,6 +150,39 @@ public class FeedController extends BaseController implements NotificationCenter
     }
 
     // storage
+
+    /** The chat list is loaded page by page, and the channels of the feed may be far down in it. */
+    private void loadChats() {
+        final ArrayList<Long> ids = new ArrayList<>();
+        for (int i = 0; i < channels.size(); i++) {
+            if (getMessagesController().getChat(-channels.keyAt(i)) == null) {
+                ids.add(-channels.keyAt(i));
+            }
+        }
+        if (ids.isEmpty()) {
+            return;
+        }
+        getMessagesStorage().getStorageQueue().postRunnable(() -> {
+            final ArrayList<TLRPC.Chat> chats = getMessagesStorage().getChats(ids);
+            AndroidUtilities.runOnUIThread(() -> {
+                getMessagesController().putChats(chats, true);
+                reconcile();
+                getNotificationCenter().postNotificationName(NotificationCenter.feedFoldersUpdated);
+            });
+        });
+    }
+
+    private void loadDialog(long dialogId) {
+        if (!getMessagesController().dialogsLoaded || requestedDialogs.contains(dialogId)) {
+            return;
+        }
+        final TLRPC.Chat chat = getMessagesController().getChat(-dialogId);
+        if (chat == null || ChatObject.isNotInChat(chat)) {
+            return;
+        }
+        requestedDialogs.add(dialogId);
+        getMessagesController().loadUnknownDialog(getMessagesController().getInputPeer(dialogId), 0);
+    }
 
     private void load() {
         final SharedPreferences preferences = getPreferences();
@@ -165,6 +225,7 @@ public class FeedController extends BaseController implements NotificationCenter
                     folders.add(folder);
                 }
             }
+            filters.load(preferences.getString(KEY_FILTERS, null));
         } catch (Exception e) {
             FileLog.e(e);
         }
@@ -213,6 +274,8 @@ public class FeedController extends BaseController implements NotificationCenter
             folders.clear();
             channels.clear();
             positions.clear();
+            requestedDialogs.clear();
+            filters.clear();
             openedFolderId = 0;
             getNotificationCenter().postNotificationName(NotificationCenter.feedFoldersUpdated);
         });
@@ -253,6 +316,7 @@ public class FeedController extends BaseController implements NotificationCenter
     public void removeFolder(MessagesController.DialogFilter folder) {
         folders.remove(folder);
         positions.remove(folder.id);
+        filters.removeFolder(folder.id);
         onFoldersChanged();
     }
 
@@ -295,12 +359,25 @@ public class FeedController extends BaseController implements NotificationCenter
             }
         }
         saveFolders();
+        checkFiltersAgain();
         getNotificationCenter().postNotificationName(NotificationCenter.feedFoldersUpdated);
         getNotificationCenter().postNotificationName(NotificationCenter.feedUnreadUpdated);
     }
 
     private Channel createChannel(long dialogId) {
         final Channel channel = new Channel(dialogId);
+        if (getMessagesController().dialogs_dict.get(dialogId) == null) {
+            channel.pending = true;
+            requestedDialogs.remove(dialogId);
+            loadDialog(dialogId);
+        } else {
+            setBoundary(channel);
+        }
+        return channel;
+    }
+
+    private void setBoundary(Channel channel) {
+        final long dialogId = channel.dialogId;
         final TLRPC.Dialog dialog = getMessagesController().dialogs_dict.get(dialogId);
         final int readMax = getReadMax(dialogId);
         int top = dialog != null ? dialog.top_message : 0;
@@ -317,7 +394,7 @@ public class FeedController extends BaseController implements NotificationCenter
         channel.oldUnread = dialog != null && readMax < channel.boundary ? dialog.unread_count : 0;
         channel.lastReadMax = readMax;
         channel.lastUnread = channel.oldUnread;
-        return channel;
+        channel.pending = false;
     }
 
     public static boolean canAdd(TLRPC.Chat chat) {
@@ -328,6 +405,21 @@ public class FeedController extends BaseController implements NotificationCenter
         return dialogId < 0 && canAdd(getMessagesController().getChat(-dialogId));
     }
 
+    /** A channel of the folder is still waiting for its place in the chat list to be loaded. */
+    public boolean hasPendingChannels(int folderId) {
+        final MessagesController.DialogFilter folder = getFolder(folderId);
+        if (folder != null) {
+            for (long dialogId : folder.alwaysShow) {
+                final Channel channel = channels.get(dialogId);
+                final TLRPC.Chat chat = getMessagesController().getChat(-dialogId);
+                if (channel != null && channel.pending && (chat == null || !ChatObject.isNotInChat(chat))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     /** Channels of the folder that the user is still subscribed to. */
     public ArrayList<Long> getChannels(int folderId) {
         final ArrayList<Long> result = new ArrayList<>();
@@ -335,7 +427,7 @@ public class FeedController extends BaseController implements NotificationCenter
         if (folder != null) {
             for (long dialogId : folder.alwaysShow) {
                 final TLRPC.Chat chat = getMessagesController().getChat(-dialogId);
-                if (chat != null && !ChatObject.isNotInChat(chat) && channels.indexOfKey(dialogId) >= 0) {
+                if (chat != null && !ChatObject.isNotInChat(chat) && channels.indexOfKey(dialogId) >= 0 && !channels.get(dialogId).pending) {
                     result.add(dialogId);
                 }
             }
@@ -371,7 +463,7 @@ public class FeedController extends BaseController implements NotificationCenter
 
     public boolean isPostVisible(long dialogId, int messageId) {
         final Channel channel = channels.get(dialogId);
-        if (channel == null || messageId <= channel.boundary) {
+        if (channel == null || channel.pending || messageId <= channel.boundary) {
             return false;
         }
         for (int i = channel.hidden.size() - 1; i >= 0; i--) {
@@ -386,25 +478,46 @@ public class FeedController extends BaseController implements NotificationCenter
         return true;
     }
 
+    /** The nearest id after (before, if older) this one that is not among the hidden ranges: there is no need to load them. */
+    public int skipHidden(long dialogId, int cursor, boolean older) {
+        final Channel channel = channels.get(dialogId);
+        if (channel != null) {
+            for (int i = 0; i < channel.hidden.size(); i++) {
+                final int[] range = channel.hidden.get(older ? channel.hidden.size() - 1 - i : i);
+                if (older && cursor - 1 > range[0] && cursor - 1 <= range[1]) {
+                    cursor = range[0] + 1;
+                } else if (!older && cursor >= range[0] && cursor < range[1]) {
+                    cursor = range[1];
+                }
+            }
+        }
+        return cursor;
+    }
+
     /** Posts with this and smaller ids are not in the feed. */
     public int getBoundary(long dialogId) {
         final Channel channel = channels.get(dialogId);
-        return channel != null ? channel.boundary : Integer.MAX_VALUE - 1;
+        return channel != null && !channel.pending ? channel.boundary : Integer.MAX_VALUE - 1;
     }
 
     /** The feed's posts after this id are unread. */
     public int getReadBoundary(long dialogId) {
         final Channel channel = channels.get(dialogId);
-        return channel != null ? Math.max(channel.boundary, channel.known) : Integer.MAX_VALUE - 1;
+        return channel != null && !channel.pending ? Math.max(channel.boundary, channel.known) : Integer.MAX_VALUE - 1;
     }
 
     /** The user has seen a post in the feed: the channel is read up to it, as if it was seen in the channel. */
-    public void onPostsRead(long dialogId, int maxId, int maxDate, int count) {
+    public void onPostsRead(int folderId, long dialogId, int maxId, int maxDate, int count) {
         final Channel channel = channels.get(dialogId);
-        if (channel == null) {
+        if (channel == null || channel.pending) {
             return;
         }
         reconcile(channel);
+        // so are the posts that the filters hide between the shown ones
+        final TreeSet<Integer> filtered = channel.filtered.get(folderId);
+        if (filtered != null && maxId > channel.known) {
+            count += filtered.subSet(channel.known, false, maxId, true).size();
+        }
         // the unread posts from before the channel was added are read together with the new one, as in any channel
         count += channel.oldUnread;
         if (maxId > channel.known) {
@@ -428,7 +541,7 @@ public class FeedController extends BaseController implements NotificationCenter
         for (int i = 0; i < dialogIds.size(); i++) {
             final TLRPC.Dialog dialog = getMessagesController().dialogs_dict.get(dialogIds.get(i));
             if (dialog != null && dialog.unread_count > 0 && dialog.top_message > 0) {
-                onPostsRead(dialog.id, dialog.top_message, dialog.last_message_date, dialog.unread_count);
+                onPostsRead(folderId, dialog.id, dialog.top_message, dialog.last_message_date, dialog.unread_count);
             }
         }
     }
@@ -446,12 +559,20 @@ public class FeedController extends BaseController implements NotificationCenter
         for (int i = 0; i < channels.size(); i++) {
             reconcile(channels.valueAt(i));
         }
+        checkFilters();
     }
 
     /** Posts that became read without the feed were read in the channel, here or on another device: they leave the feed. */
     private void reconcile(Channel channel) {
         final TLRPC.Dialog dialog = getMessagesController().dialogs_dict.get(channel.dialogId);
         if (dialog == null) {
+            loadDialog(channel.dialogId);
+            return;
+        }
+        if (channel.pending) {
+            setBoundary(channel);
+            saveChannel(channel);
+            AndroidUtilities.runOnUIThread(() -> getNotificationCenter().postNotificationName(NotificationCenter.feedFoldersUpdated));
             return;
         }
         final int readMax = getReadMax(channel.dialogId);
@@ -471,6 +592,7 @@ public class FeedController extends BaseController implements NotificationCenter
         } else {
             channel.hidden.add(new int[]{from, readMax});
         }
+        channel.dropOldest();
         channel.known = readMax;
         channel.oldUnread = 0;
         saveChannel(channel);
@@ -479,37 +601,217 @@ public class FeedController extends BaseController implements NotificationCenter
 
     // counters
 
-    public int getUnreadCount(long dialogId) {
+    private int getUnreadCount(int folderId, long dialogId) {
         final Channel channel = channels.get(dialogId);
         final TLRPC.Dialog dialog = getMessagesController().dialogs_dict.get(dialogId);
-        if (channel == null || dialog == null || ChatObject.isNotInChat(getMessagesController().getChat(-dialogId))) {
+        if (channel == null || channel.pending || dialog == null || ChatObject.isNotInChat(getMessagesController().getChat(-dialogId))) {
             return 0;
         }
-        if (dialog.top_message > 0 && dialog.top_message <= getReadBoundary(dialogId)) {
+        final int readBoundary = getReadBoundary(dialogId);
+        if (dialog.top_message > 0 && dialog.top_message <= readBoundary) {
             return 0;
         }
-        return Math.max(0, dialog.unread_count - (getReadMax(dialogId) < channel.boundary ? channel.oldUnread : 0));
+        int count = dialog.unread_count - (getReadMax(dialogId) < channel.boundary ? channel.oldUnread : 0);
+        final TreeSet<Integer> filtered = channel.filtered.get(folderId);
+        if (filtered != null) {
+            count -= filtered.tailSet(readBoundary, false).size();
+        }
+        return Math.max(0, count);
     }
 
     public int getFolderUnreadCount(int folderId) {
         int count = 0;
         for (long dialogId : getChannels(folderId)) {
-            count += getUnreadCount(dialogId);
+            count += getUnreadCount(folderId, dialogId);
         }
         return count;
     }
 
+    /** A channel in several folders counts once, as the folder that hides the fewest of its posts shows it. */
     public int getUnreadCount() {
         int count = 0;
         for (int i = 0; i < channels.size(); i++) {
-            count += getUnreadCount(channels.keyAt(i));
+            final long dialogId = channels.keyAt(i);
+            int channelCount = 0;
+            for (int a = 0; a < folders.size(); a++) {
+                if (folders.get(a).alwaysShow.contains(dialogId)) {
+                    channelCount = Math.max(channelCount, getUnreadCount(folders.get(a).id, dialogId));
+                }
+            }
+            count += channelCount;
         }
         return count;
+    }
+
+    // filters
+
+    public FeedFilters getFilters() {
+        return filters;
+    }
+
+    /** The folder's filters hide this post. */
+    public boolean isPostFiltered(int folderId, MessageObject message) {
+        return filters.isHidden(folderId, message);
+    }
+
+    void saveFilters() {
+        getPreferences().edit().putString(KEY_FILTERS, filters.save()).apply();
+    }
+
+    void onFiltersChanged() {
+        saveFilters();
+        checkFiltersAgain();
+        getNotificationCenter().postNotificationName(NotificationCenter.feedFiltersUpdated);
+        getNotificationCenter().postNotificationName(NotificationCenter.feedUnreadUpdated);
+    }
+
+    int getTopMessageId(long dialogId) {
+        final TLRPC.Dialog dialog = getMessagesController().dialogs_dict.get(dialogId);
+        return dialog != null ? dialog.top_message : 0;
+    }
+
+    private void checkFiltersAgain() {
+        for (int i = 0; i < channels.size(); i++) {
+            final Channel channel = channels.valueAt(i);
+            channel.filterChecked = 0;
+            channel.filterCheckedCount = 0;
+            channel.filtered.clear();
+        }
+        filterCheck = null;
+        AndroidUtilities.cancelRunOnUIThread(checkFiltersRunnable);
+        AndroidUtilities.runOnUIThread(checkFiltersRunnable, FILTER_CHECK_DELAY);
+    }
+
+    // Telegram counts unread posts by itself, without the posts at hand. To take the hidden ones off the counter they are
+    // looked through here, one channel after another: from the device, and from the server where the device lacks them.
+
+    private static final int FILTER_CHECK_PAGE = 50;
+    private static final int FILTER_CHECK_LIMIT = 1000;
+    private static final int FILTER_CHECK_DELAY = 300;
+
+    private static class FilterCheck {
+        final Channel channel;
+        final int index;
+        final int top;
+        final boolean cache;
+
+        FilterCheck(Channel channel, int index, int top, boolean cache) {
+            this.channel = channel;
+            this.index = index;
+            this.top = top;
+            this.cache = cache;
+        }
+    }
+
+    private final Runnable checkFiltersRunnable = this::checkFilters;
+    private final int filterCheckGuid = ConnectionsManager.generateClassGuid();
+    private int filterCheckIndex = 1;
+    private FilterCheck filterCheck;
+
+    private void checkFilters() {
+        if (filterCheck != null) {
+            return;
+        }
+        for (int i = 0; i < channels.size(); i++) {
+            final Channel channel = channels.valueAt(i);
+            final TLRPC.Dialog dialog = getMessagesController().dialogs_dict.get(channel.dialogId);
+            if (channel.pending || dialog == null || dialog.unread_count <= 0 || channel.filterCheckedCount >= FILTER_CHECK_LIMIT ||
+                    dialog.top_message <= Math.max(channel.filterChecked, getReadBoundary(channel.dialogId)) || !hasFilters(channel.dialogId) ||
+                    ChatObject.isNotInChat(getMessagesController().getChat(-channel.dialogId))) {
+                continue;
+            }
+            startFilterCheck(channel, dialog.top_message, true);
+            return;
+        }
+    }
+
+    private boolean hasFilters(long dialogId) {
+        for (int i = 0; i < folders.size(); i++) {
+            if (folders.get(i).alwaysShow.contains(dialogId) && filters.isActive(folders.get(i).id)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void startFilterCheck(Channel channel, int top, boolean cache) {
+        filterCheck = new FilterCheck(channel, filterCheckIndex++, top, cache);
+        final int from = Math.max(1, Math.max(channel.filterChecked, getReadBoundary(channel.dialogId)));
+        getMessagesController().loadMessages(channel.dialogId, 0, false, FILTER_CHECK_PAGE, from, 0, cache, 0, filterCheckGuid, 1, 0, 0, 0, 0, filterCheck.index, false);
+    }
+
+    private void onFilterCheckLoaded(ArrayList<MessageObject> messages) {
+        final FilterCheck check = filterCheck;
+        final Channel channel = check.channel;
+        filterCheck = null;
+        if (channels.get(channel.dialogId) != channel) {
+            checkFilters();
+            return;
+        }
+        final int from = Math.max(channel.filterChecked, getReadBoundary(channel.dialogId));
+        int last = from;
+        for (int i = 0; i < messages.size(); i++) {
+            last = Math.max(last, messages.get(i).getId());
+        }
+        if (last == from) {
+            if (check.cache) {
+                startFilterCheck(channel, check.top, false); // the device has nothing more here, the server may have
+                return;
+            }
+            last = check.top;
+        }
+        boolean changed = false;
+        for (int i = 0; i < folders.size(); i++) {
+            final int folderId = folders.get(i).id;
+            if (!folders.get(i).alwaysShow.contains(channel.dialogId) || !filters.isActive(folderId)) {
+                continue;
+            }
+            TreeSet<Integer> filtered = channel.filtered.get(folderId);
+            if (filtered == null) {
+                channel.filtered.put(folderId, filtered = new TreeSet<>());
+            }
+            // the text of an album is on one of its photos: the second pass finds the others
+            for (int pass = 0; pass < 2; pass++) {
+                for (int a = 0; a < messages.size(); a++) {
+                    final MessageObject message = messages.get(a);
+                    if (message.getId() > from && !message.isOut() && !(message.messageOwner instanceof TLRPC.TL_messageService) && filters.isHidden(folderId, message)) {
+                        changed |= filtered.add(message.getId());
+                    }
+                }
+            }
+        }
+        channel.filterChecked = last;
+        channel.filterCheckedCount += messages.size();
+        if (changed) {
+            getNotificationCenter().postNotificationName(NotificationCenter.feedUnreadUpdated);
+        }
+        if (check.cache) {
+            checkFilters();
+        } else {
+            AndroidUtilities.cancelRunOnUIThread(checkFiltersRunnable);
+            AndroidUtilities.runOnUIThread(checkFiltersRunnable, FILTER_CHECK_DELAY);
+        }
     }
 
     @Override
     public void didReceivedNotification(int id, int account, Object... args) {
         if (channels.isEmpty()) {
+            return;
+        }
+        if (id == NotificationCenter.messagesDidLoad) {
+            if ((Integer) args[10] == filterCheckGuid && filterCheck != null && (Integer) args[11] == filterCheck.index) {
+                onFilterCheckLoaded((ArrayList<MessageObject>) args[2]);
+            }
+            return;
+        }
+        if (id == NotificationCenter.loadingMessagesFailed) {
+            if ((Integer) args[0] == filterCheckGuid && filterCheck != null) {
+                // the channel stays as it is until something in the chat list changes
+                filterCheck.channel.filterChecked = filterCheck.top;
+                filterCheck = null;
+                AndroidUtilities.cancelRunOnUIThread(checkFiltersRunnable);
+                AndroidUtilities.runOnUIThread(checkFiltersRunnable, FILTER_CHECK_DELAY);
+            }
             return;
         }
         if (id == NotificationCenter.updateInterfaces && ((Integer) args[0] & MessagesController.UPDATE_MASK_READ_DIALOG_MESSAGE) == 0) {

@@ -3415,11 +3415,13 @@ public class ChatActivity extends BaseFragment implements
             feedTabsHeight = height;
             invalidateChatListViewTopPadding();
             checkUi_topFade();
+            checkUi_topPanelPositions();
         }
     }
 
-    public boolean isFeedActionMode() {
-        return actionBar != null && actionBar.isActionModeShowed();
+    /** The feed's folders change by swipe, but not while posts or a text are being selected. */
+    public boolean canSwipeFeedFolders() {
+        return (actionBar == null || !actionBar.isActionModeShowed()) && (textSelectionHelper == null || !textSelectionHelper.isInSelectionMode());
     }
 
     /** Draws the feed under the glass of the header and of the tabs of the main screen. */
@@ -3575,7 +3577,7 @@ public class ChatActivity extends BaseFragment implements
         for (int i = 0; i < feedPeers.size(); i++) {
             channels.add(feedPeers.keyAt(i));
         }
-        feedLoader = new FeedLoader(currentAccount, channels, this::onFeedLoaded);
+        feedLoader = new FeedLoader(currentAccount, feedFolderId, channels, this::onFeedLoaded);
     }
 
     private void feedFirstLoad() {
@@ -5514,7 +5516,7 @@ public class ChatActivity extends BaseFragment implements
                 if (isTopicsSidebarEnabled() && slidingView == null && processTopicsPanelSwipe(e)) {
                     return;
                 }
-                if (e != null && e.getAction() == MotionEvent.ACTION_DOWN && !startedTrackingSlidingView && !maybeStartTrackingSlidingView && slidingView == null && !inPreviewMode) {
+                if (e != null && e.getAction() == MotionEvent.ACTION_DOWN && !startedTrackingSlidingView && !maybeStartTrackingSlidingView && slidingView == null && !inPreviewMode && !isFeed()) {
                     View view = getPressedChildView();
                     if (view instanceof ChatMessageCell || view instanceof ChatActionCell
                             && ((ChatActionCell) view).canSwipeGramTransferReply(e.getX() - view.getX(), e.getY() - view.getY())) {
@@ -13127,7 +13129,7 @@ public class ChatActivity extends BaseFragment implements
     }
 
     private void checkUi_topPanelPositions() {
-        float ty = contentPanTranslation;
+        float ty = contentPanTranslation + feedTabsHeight;
 
         if (actionBarSearchTags != null) {
             actionBarSearchTags.setTranslationY(ty);
@@ -18002,7 +18004,7 @@ public class ChatActivity extends BaseFragment implements
             } else {
                 inlineUpdate1();
             }
-            FeedController.getInstance(currentAccount).onPostsRead(peer.dialogId, maxId, peer.visibleMaxDate, counterDecrement);
+            FeedController.getInstance(currentAccount).onPostsRead(feedFolderId, peer.dialogId, maxId, peer.visibleMaxDate, counterDecrement);
             feedLoader.onPostsRead(peer.dialogId);
             firstUnreadSent = true;
         }
@@ -18684,7 +18686,7 @@ public class ChatActivity extends BaseFragment implements
             query = true;
         }
 
-        if (query && isFeed() && !FeedController.getInstance(currentAccount).isPostVisible(dialog_id, id)) {
+        if (query && isFeed() && (!FeedController.getInstance(currentAccount).isPostVisible(dialog_id, id) || repliesMessagesDict.get(id) != null && feedLoader.isFiltered(repliesMessagesDict.get(id)))) {
             openFeedPost(id, select);
             return;
         }
@@ -22363,6 +22365,7 @@ public class ChatActivity extends BaseFragment implements
                 if (forwardEndReached[0]) {
                     feedLoader.onNewPosts(did, received);
                 }
+                feedLoader.findFilteredAlbums(received);
                 final ArrayList<MessageObject> posts = new ArrayList<>();
                 for (int i = 0; i < received.size(); i++) {
                     if (feedLoader.isPost(received.get(i))) {
@@ -48816,6 +48819,10 @@ public class ChatActivity extends BaseFragment implements
         }
         fadeHeight += dp(36 + 7) * getHashtagTabsShownT();
 
+        if (isFeed() && actionBar.getActionModeFactor() == 0) {
+            fadeHeight = 0; // the feed's own header is there
+        }
+
         chatActivityFadeView.setFadeZoneTop((int) fadeHeight);
     }
 
@@ -48935,6 +48942,9 @@ public class ChatActivity extends BaseFragment implements
         }
         final float factor = actionBar.getActionModeFactor();
         actionBar.setAlpha(factor);
+        if (chatActivityFadeView != null) {
+            checkUi_topFade();
+        }
         if (feedDelegate != null) {
             feedDelegate.onFeedActionModeChanged(factor);
         }

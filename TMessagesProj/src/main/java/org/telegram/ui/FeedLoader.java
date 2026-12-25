@@ -60,6 +60,9 @@ public class FeedLoader implements NotificationCenter.NotificationCenterDelegate
             if (channel.unavailable) {
                 return true;
             }
+            if (!fromEnd) {
+                cursor = controller.skipHidden(channel.dialogId, cursor, older);
+            }
             if (older) {
                 return ended || !fromEnd && cursor <= controller.getBoundary(channel.dialogId) + 1;
             }
@@ -116,6 +119,7 @@ public class FeedLoader implements NotificationCenter.NotificationCenterDelegate
     }
 
     private final int currentAccount;
+    private final int folderId;
     private final FeedController controller;
     private final Delegate delegate;
     private final int classGuid = ConnectionsManager.generateClassGuid();
@@ -151,8 +155,9 @@ public class FeedLoader implements NotificationCenter.NotificationCenterDelegate
     private long anchorDialogId;
     private int anchorDate;
 
-    public FeedLoader(int currentAccount, ArrayList<Long> dialogIds, Delegate delegate) {
+    public FeedLoader(int currentAccount, int folderId, ArrayList<Long> dialogIds, Delegate delegate) {
         this.currentAccount = currentAccount;
+        this.folderId = folderId;
         this.controller = FeedController.getInstance(currentAccount);
         this.delegate = delegate;
         for (long dialogId : dialogIds) {
@@ -515,6 +520,7 @@ public class FeedLoader implements NotificationCenter.NotificationCenterDelegate
         stream.loading = false;
         final ArrayList<MessageObject> sorted = new ArrayList<>(messages);
         Collections.sort(sorted, (a, b) -> stream.older ? Integer.compare(b.getId(), a.getId()) : Integer.compare(a.getId(), b.getId()));
+        findFilteredAlbums(sorted);
         boolean progress = false;
         for (int i = 0; i < sorted.size(); i++) {
             final MessageObject message = sorted.get(i);
@@ -534,6 +540,8 @@ public class FeedLoader implements NotificationCenter.NotificationCenterDelegate
                 stream.buffer.add(message);
             }
         }
+        // the text that hides an album may come after its first photos
+        removeFromBuffers(stream.channel, message -> message.getGroupId() != 0 && isFiltered(message));
         if (progress) {
             stream.skipCache = false;
         } else if (isCache) {
@@ -546,7 +554,20 @@ public class FeedLoader implements NotificationCenter.NotificationCenterDelegate
 
     /** The feed consists of posts: "channel photo changed" and the like stay in the channel, as do the posts hidden from the feed. */
     public boolean isPost(MessageObject message) {
-        return message.getId() > 0 && !(message.messageOwner instanceof TLRPC.TL_messageService) && message.contentType == 0 && controller.isPostVisible(message.getDialogId(), message.getId());
+        return !isFiltered(message) && message.getId() > 0 && !(message.messageOwner instanceof TLRPC.TL_messageService) && message.contentType == 0 && controller.isPostVisible(message.getDialogId(), message.getId());
+    }
+
+    public boolean isFiltered(MessageObject message) {
+        return controller.isPostFiltered(folderId, message);
+    }
+
+    /** The text of an album is on one of its photos, and hides them all. */
+    public void findFilteredAlbums(ArrayList<MessageObject> messages) {
+        for (int i = 0; i < messages.size(); i++) {
+            if (messages.get(i).getGroupId() != 0) {
+                isFiltered(messages.get(i));
+            }
+        }
     }
 
     /** Service messages are not shown, but Telegram counts them as unread: they are read together with the posts before them. */
@@ -565,7 +586,7 @@ public class FeedLoader implements NotificationCenter.NotificationCenterDelegate
             count++;
         }
         if (last != null) {
-            controller.onPostsRead(channel.dialogId, last.getId(), last.messageOwner.date, count);
+            controller.onPostsRead(folderId, channel.dialogId, last.getId(), last.messageOwner.date, count);
         }
     }
 

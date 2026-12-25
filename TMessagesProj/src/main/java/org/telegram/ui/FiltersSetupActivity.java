@@ -710,6 +710,8 @@ public class FiltersSetupActivity extends BaseFragment implements NotificationCe
         }
         items.add(ItemInner.asShadow(null));
         if (isFeed) {
+            items.add(ItemInner.asFeedFilters(LocaleController.getString(R.string.FeedFilters)));
+            items.add(ItemInner.asShadow(null));
             notifyRowsChanged(animated);
             return;
         }
@@ -866,6 +868,8 @@ public class FiltersSetupActivity extends BaseFragment implements NotificationCe
                 } else {
                     presentFragment(editFolder(filter));
                 }
+            } else if (item.feedFilters) {
+                presentFragment(FeedFiltersActivity.ofFeed());
             } else if (item.viewType == VIEW_TYPE_BUTTON) {
                 createFolder(getParentLayout());
             }
@@ -958,6 +962,7 @@ public class FiltersSetupActivity extends BaseFragment implements NotificationCe
         CharSequence text;
         MessagesController.DialogFilter filter;
         int filterColor;
+        boolean feedFilters;
         TLRPC.TL_dialogFilterSuggested suggested;
 
         public static ItemInner asHeader(CharSequence text) {
@@ -982,6 +987,11 @@ public class FiltersSetupActivity extends BaseFragment implements NotificationCe
         public static ItemInner asButton(CharSequence text) {
             ItemInner i = new ItemInner(VIEW_TYPE_BUTTON);
             i.text = text;
+            return i;
+        }
+        public static ItemInner asFeedFilters(CharSequence text) {
+            ItemInner i = asButton(text);
+            i.feedFilters = true;
             return i;
         }
         public static ItemInner asSuggested(TLRPC.TL_dialogFilterSuggested suggested) {
@@ -1240,6 +1250,12 @@ public class FiltersSetupActivity extends BaseFragment implements NotificationCe
                 }
                 case VIEW_TYPE_BUTTON: {
                     TextCell textCell = (TextCell) holder.itemView;
+                    if (item.feedFilters) {
+                        final Drawable icon = mContext.getResources().getDrawable(R.drawable.msg_customize).mutate();
+                        icon.setColorFilter(new PorterDuffColorFilter(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText2), PorterDuff.Mode.MULTIPLY));
+                        textCell.setTextAndIcon(item.text + "", icon, false);
+                        break;
+                    }
 
                     Drawable drawable1 = mContext.getResources().getDrawable(R.drawable.poll_add_circle);
                     Drawable drawable2 = mContext.getResources().getDrawable(R.drawable.poll_add_plus);

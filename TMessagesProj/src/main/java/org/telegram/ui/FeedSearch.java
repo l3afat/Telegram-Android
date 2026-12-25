@@ -43,6 +43,7 @@ public class FeedSearch extends BaseController {
     private String query = "";
     private int generation;
     private int target;
+    private int folderId;
 
     public FeedSearch(int account, int classGuid, Runnable onUpdate) {
         super(account);
@@ -70,12 +71,13 @@ public class FeedSearch extends BaseController {
         return query;
     }
 
-    public void search(ArrayList<Long> channels, String text) {
+    public void search(int folderId, ArrayList<Long> channels, String text) {
         if (TextUtils.equals(query, text)) {
             return;
         }
         cancel();
         query = text;
+        this.folderId = folderId;
         if (!TextUtils.isEmpty(text)) {
             final ArrayList<Long> dialogIds = new ArrayList<>(channels);
             AndroidUtilities.runOnUIThread(startRunnable = () -> {
@@ -185,7 +187,7 @@ public class FeedSearch extends BaseController {
                     for (int i = 0; i < loaded.size(); i++) {
                         final MessageObject messageObject = loaded.get(i);
                         source.offsetId = source.offsetId == 0 ? messageObject.getId() : Math.min(source.offsetId, messageObject.getId());
-                        if (!(messageObject.messageOwner instanceof TLRPC.TL_messageService) && feed.isPostVisible(source.dialogId, messageObject.getId())) {
+                        if (!(messageObject.messageOwner instanceof TLRPC.TL_messageService) && feed.isPostVisible(source.dialogId, messageObject.getId()) && !feed.isPostFiltered(folderId, messageObject)) {
                             source.found.add(messageObject);
                         }
                     }

@@ -108,6 +108,8 @@ public class DialogStoriesCell extends FrameLayout implements NotificationCenter
 
     public final static int TYPE_DIALOGS = 0;
     public final static int TYPE_ARCHIVE= 1;
+    /** only the channels of {@link #setFeedChannels}, always collapsed next to the title */
+    public final static int TYPE_FEED = 2;
     private static final float COLLAPSED_DIS = 16;
     private static final float ITEM_WIDTH = 70;
     private static final int FAKE_TOP_PADDING = 4;
@@ -456,6 +458,35 @@ public class DialogStoriesCell extends FrameLayout implements NotificationCenter
         this.menuItemsOffset = menuItemsOffset;
     }
 
+    private final ArrayList<Long> feedChannels = new ArrayList<>();
+    private CharSequence feedTitle;
+
+    /** TYPE_FEED: shows the stories of these channels, the new ones first. */
+    public void setFeedChannels(CharSequence title, ArrayList<Long> channels) {
+        feedTitle = title;
+        feedChannels.clear();
+        int unread = 0;
+        for (long dialogId : channels) {
+            if (storiesController.hasUnreadStories(dialogId)) {
+                feedChannels.add(unread++, dialogId);
+            } else if (storiesController.hasStories(dialogId)) {
+                feedChannels.add(dialogId);
+            }
+        }
+        updateItems(false, true);
+    }
+
+    public boolean hasFeedStories() {
+        return !feedChannels.isEmpty();
+    }
+
+    /** TYPE_FEED: there is no expanded list, a tap opens the stories at once. */
+    public void openFeedStories() {
+        if (!items.isEmpty()) {
+            openStoryForCell(findStoryCell(items.get(0).dialogId), false);
+        }
+    }
+
     public void openStoryForCell(StoryCell cell) {
         openStoryForCell(cell, false);
     }
@@ -537,6 +568,10 @@ public class DialogStoriesCell extends FrameLayout implements NotificationCenter
             StoryViewer storyViewer = fragment.getOrCreateStoryViewer();
             storyViewer.doOnAnimationReady(() -> storiesController.setLoading(startFromDialogId, false));
             boolean finalOnlySelfStories = onlySelfStories;
+            if (type == TYPE_FEED) {
+                storyViewer.open(getContext(), null, peerIds, position, null, null, StoriesListPlaceProvider.of(listViewMini), false);
+                return;
+            }
             storyViewer.open(getContext(), null, peerIds, position, null, null, StoriesListPlaceProvider.of(recyclerListView).with(forward -> {
                 if (finalOnlySelfStories) {
                     return;
@@ -590,11 +625,15 @@ public class DialogStoriesCell extends FrameLayout implements NotificationCenter
         oldMiniItems.clear();
         oldMiniItems.addAll(miniItems);
         items.clear();
-        if (type != TYPE_ARCHIVE) {
+        if (type == TYPE_FEED) {
+            for (int i = 0; i < feedChannels.size(); i++) {
+                items.add(new Item(feedChannels.get(i)));
+            }
+        } else if (type != TYPE_ARCHIVE) {
             items.add(new Item(UserConfig.getInstance(currentAccount).getClientUserId()));
         }
 
-        ArrayList<TL_stories.PeerStories> allStories = type == TYPE_ARCHIVE ? storiesController.getHiddenList() : storiesController.getDialogListStories();
+        ArrayList<TL_stories.PeerStories> allStories = type == TYPE_FEED ? new ArrayList<>() : type == TYPE_ARCHIVE ? storiesController.getHiddenList() : storiesController.getDialogListStories();
         for (int i = 0; i < allStories.size(); i++) {
             long dialogId = DialogObject.getPeerDialogId(allStories.get(i).peer);
             if (dialogId != UserConfig.getInstance(currentAccount).getClientUserId()) {
@@ -610,7 +649,9 @@ public class DialogStoriesCell extends FrameLayout implements NotificationCenter
         totalCount = Math.max(1, Math.max(storiesController.getTotalStoriesCount(hidden), size));
 
         currentTitle = null;
-        if (storiesController.hasOnlySelfStories()) {
+        if (type == TYPE_FEED) {
+            currentTitle = feedTitle;
+        } else if (storiesController.hasOnlySelfStories()) {
             if (storiesController.hasUploadingStories(UserConfig.getInstance(currentAccount).getClientUserId())) {
                 String str = LocaleController.getString(R.string.UploadingStory);
                 int index = str.indexOf("…");
@@ -1189,7 +1230,7 @@ public class DialogStoriesCell extends FrameLayout implements NotificationCenter
     }
 
     private int getTextColor() {
-        if (type == TYPE_DIALOGS) {
+        if (type != TYPE_ARCHIVE) {
             return getThemedColor(Theme.key_actionBarDefaultTitle);
         } else {
             return getThemedColor(Theme.key_actionBarDefaultArchivedTitle);
@@ -1197,6 +1238,9 @@ public class DialogStoriesCell extends FrameLayout implements NotificationCenter
     }
 
     public boolean scrollTo(long currentDialogId) {
+        if (type == TYPE_FEED) {
+            return false;
+        }
         int position = -1;
         for (int i = 0; i < items.size(); i++) {
             if (items.get(i).dialogId == currentDialogId) {
@@ -1318,7 +1362,7 @@ public class DialogStoriesCell extends FrameLayout implements NotificationCenter
             titleView.setText(currentTitle, !LocaleController.isRTL);
         }
 
-        animatorHasTitleText.setValue(hasOverlayText, true);
+        animatorHasTitleText.setValue(hasOverlayText || type == TYPE_FEED, true);
         if (hasEllipsizedText) {
             ellipsizeSpanAnimator.addView(titleView);
         } else {
@@ -1697,7 +1741,7 @@ public class DialogStoriesCell extends FrameLayout implements NotificationCenter
 
             cx = x + radius;
             cy = y + radius;
-            if (type == TYPE_DIALOGS) {
+            if (type != TYPE_ARCHIVE) {
                 backgroundPaint.setColor(getThemedColor(Theme.key_actionBarDefault));
             } else {
                 backgroundPaint.setColor(getThemedColor(Theme.key_actionBarDefaultArchived));
@@ -1913,7 +1957,7 @@ public class DialogStoriesCell extends FrameLayout implements NotificationCenter
             float cx2 = cx + dp(16);
             float cy2 = cy + dp(16);
             addCirclePaint.setColor(Theme.multAlpha(getThemedColor(Theme.key_telegram_color), alpha));
-            if (type == TYPE_DIALOGS) {
+            if (type != TYPE_ARCHIVE) {
                 backgroundPaint.setColor(Theme.multAlpha(getThemedColor(Theme.key_actionBarDefault), alpha));
             } else {
                 backgroundPaint.setColor(Theme.multAlpha(getThemedColor(Theme.key_actionBarDefaultArchived), alpha));
@@ -1921,7 +1965,7 @@ public class DialogStoriesCell extends FrameLayout implements NotificationCenter
             canvas.drawCircle(cx2, cy2, dp(11), backgroundPaint);
             canvas.drawCircle(cx2, cy2, dp(9), addCirclePaint);
 
-            int newDrawableColor = type == TYPE_DIALOGS ? getThemedColor(Theme.key_actionBarDefault) : getThemedColor(Theme.key_actionBarDefaultArchived);
+            int newDrawableColor = type != TYPE_ARCHIVE ? getThemedColor(Theme.key_actionBarDefault) : getThemedColor(Theme.key_actionBarDefaultArchived);
             if (newDrawableColor != addNewStoryLastColor) {
                 addNewStoryDrawable.setColorFilter(new PorterDuffColorFilter(addNewStoryLastColor = newDrawableColor, PorterDuff.Mode.MULTIPLY));
             }
@@ -1942,7 +1986,7 @@ public class DialogStoriesCell extends FrameLayout implements NotificationCenter
             float cx2 = cx + dp(17);
             float cy2 = cy + dp(17);
             addCirclePaint.setColor(Theme.multAlpha(getThemedColor(Theme.key_text_RedBold), alpha));
-            if (type == TYPE_DIALOGS) {
+            if (type != TYPE_ARCHIVE) {
                 backgroundPaint.setColor(Theme.multAlpha(getThemedColor(Theme.key_actionBarDefault), alpha));
             } else {
                 backgroundPaint.setColor(Theme.multAlpha(getThemedColor(Theme.key_actionBarDefaultArchived), alpha));
@@ -2029,10 +2073,10 @@ public class DialogStoriesCell extends FrameLayout implements NotificationCenter
             int lastColor;
             @Override
             public void draw(Canvas canvas) {
-                int color = type == TYPE_DIALOGS ? getThemedColor(Theme.key_actionBarDefault) : getThemedColor(Theme.key_actionBarDefaultArchived);
+                int color = type != TYPE_ARCHIVE ? getThemedColor(Theme.key_actionBarDefault) : getThemedColor(Theme.key_actionBarDefaultArchived);
                 if (lastColor != color) {
                     lastColor = color;
-                    int textColor = type == TYPE_DIALOGS ? getThemedColor(Theme.key_actionBarDefaultTitle) : getThemedColor(Theme.key_actionBarDefaultArchivedTitle);//getThemedColor(Theme.key_actionBarDefaultTitle);
+                    int textColor = type != TYPE_ARCHIVE ? getThemedColor(Theme.key_actionBarDefaultTitle) : getThemedColor(Theme.key_actionBarDefaultArchivedTitle);//getThemedColor(Theme.key_actionBarDefaultTitle);
                     verifyDrawable.setColorFilter(new PorterDuffColorFilter(ColorUtils.blendARGB(textColor , color, 0.1f), PorterDuff.Mode.MULTIPLY));
                     checkDrawable.setColorFilter(new PorterDuffColorFilter(color, PorterDuff.Mode.MULTIPLY));
                 }

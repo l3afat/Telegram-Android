@@ -113,6 +113,12 @@ public class UsersSelectActivity extends BaseFragment implements NotificationCen
     public boolean noChatTypes;
     /** channels for a folder of the feed */
     public boolean feedChannels;
+    /** if not null, only these channels can be chosen: exceptions of the feed's filters */
+    public ArrayList<Long> feedChannelsToChoose;
+
+    private boolean canAddToFeed(TLRPC.Chat chat) {
+        return FeedController.canAdd(chat) && (feedChannelsToChoose == null || feedChannelsToChoose.contains(-chat.id));
+    }
     public boolean allowSelf;
     public boolean allowBots;
     public boolean doNotNewChats;
@@ -391,6 +397,10 @@ public class UsersSelectActivity extends BaseFragment implements NotificationCen
         NotificationCenter.getInstance(currentAccount).addWeakObserver(this, NotificationCenter.contactsDidLoad);
         NotificationCenter.getInstance(currentAccount).addWeakObserver(this, NotificationCenter.updateInterfaces);
         NotificationCenter.getInstance(currentAccount).addWeakObserver(this, NotificationCenter.chatDidCreated);
+        if (feedChannels && feedChannelsToChoose == null) {
+            NotificationCenter.getInstance(currentAccount).addWeakObserver(this, NotificationCenter.dialogsNeedReload);
+            loadAllDialogs();
+        }
         return super.onFragmentCreate();
     }
 
@@ -400,6 +410,25 @@ public class UsersSelectActivity extends BaseFragment implements NotificationCen
         NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.contactsDidLoad);
         NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.updateInterfaces);
         NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.chatDidCreated);
+        NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.dialogsNeedReload);
+    }
+
+    /** The chat list is loaded page by page while it is scrolled, and here all the channels are needed at once. */
+    private void loadAllDialogs() {
+        final MessagesController controller = getMessagesController();
+        if (!controller.dialogsLoaded) {
+            return;
+        }
+        for (int folderId = 0; folderId <= 1; folderId++) {
+            if (controller.isLoadingDialogs(folderId)) {
+                continue;
+            }
+            if (!controller.isDialogsEndReached(folderId)) {
+                controller.loadDialogs(folderId, -1, 100, true);
+            } else if (!controller.isServerDialogsEndReached(folderId)) {
+                controller.loadDialogs(folderId, -1, 100, false);
+            }
+        }
     }
 
     @Override
@@ -465,7 +494,7 @@ public class UsersSelectActivity extends BaseFragment implements NotificationCen
         actionBar.setAllowOverlayTitle(true);
         if (type == TYPE_FILTER || type == TYPE_PRIVATE) {
             if (isInclude) {
-                actionBar.setTitle(getString(feedChannels ? R.string.FeedAddChannels : R.string.FilterAlwaysShow));
+                actionBar.setTitle(getString(feedChannels ? feedChannelsToChoose != null ? R.string.NotificationsExceptions : R.string.FeedAddChannels : R.string.FilterAlwaysShow));
             } else {
                 actionBar.setTitle(getString(R.string.FilterNeverShow));
             }
@@ -943,6 +972,11 @@ public class UsersSelectActivity extends BaseFragment implements NotificationCen
             }
         } else if (id == NotificationCenter.chatDidCreated) {
             removeSelfFromStack();
+        } else if (id == NotificationCenter.dialogsNeedReload) {
+            loadAllDialogs();
+            if (adapter != null) {
+                adapter.updateFeedChannels();
+            }
         }
     }
 
@@ -1110,6 +1144,33 @@ public class UsersSelectActivity extends BaseFragment implements NotificationCen
                 usersStartRow = 0;
             }
 
+            updateContacts();
+
+            searchAdapterHelper = new SearchAdapterHelper(false) {
+                @Override
+                protected boolean filter(TLObject obj) {
+                    return !feedChannels || obj instanceof TLRPC.Chat && canAddToFeed((TLRPC.Chat) obj);
+                }
+            };
+            searchAdapterHelper.setAllowGlobalResults(false);
+            searchAdapterHelper.setDelegate((searchId) -> {
+                if (searchRunnable == null && !searchAdapterHelper.isSearchInProgress()) {
+                    emptyView.showProgress(false);
+                }
+                notifyDataSetChanged();
+            });
+        }
+
+        public void updateFeedChannels() {
+            final ArrayList<TLObject> oldContacts = new ArrayList<>(contacts);
+            updateContacts();
+            if (!searching && !contacts.equals(oldContacts)) {
+                notifyDataSetChanged();
+            }
+        }
+
+        private void updateContacts() {
+            contacts.clear();
             final boolean allowBots = type != TYPE_PRIVATE || UsersSelectActivity.this.allowBots;
             final boolean allowChats = type != TYPE_PRIVATE;
 
@@ -1120,7 +1181,7 @@ public class UsersSelectActivity extends BaseFragment implements NotificationCen
                 if (DialogObject.isEncryptedDialog(dialog.id)) {
                     continue;
                 }
-                if (feedChannels && !FeedController.getInstance(currentAccount).canAdd(dialog.id)) {
+                if (feedChannels && (!DialogObject.isChatDialog(dialog.id) || !canAddToFeed(getMessagesController().getChat(-dialog.id)))) {
                     continue;
                 }
                 if (DialogObject.isUserDialog(dialog.id)) {
@@ -1149,20 +1210,6 @@ public class UsersSelectActivity extends BaseFragment implements NotificationCen
                 TLRPC.User user = getMessagesController().getUser(getUserConfig().clientUserId);
                 contacts.add(0, user);
             }
-
-            searchAdapterHelper = new SearchAdapterHelper(false) {
-                @Override
-                protected boolean filter(TLObject obj) {
-                    return !feedChannels || obj instanceof TLRPC.Chat && FeedController.canAdd((TLRPC.Chat) obj);
-                }
-            };
-            searchAdapterHelper.setAllowGlobalResults(false);
-            searchAdapterHelper.setDelegate((searchId) -> {
-                if (searchRunnable == null && !searchAdapterHelper.isSearchInProgress()) {
-                    emptyView.showProgress(false);
-                }
-                notifyDataSetChanged();
-            });
         }
 
         public void setSearching(boolean value) {

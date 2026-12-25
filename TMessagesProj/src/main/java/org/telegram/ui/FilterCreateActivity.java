@@ -403,6 +403,10 @@ public class FilterCreateActivity extends BaseFragment {
             ));
         }
 
+        if (isFeed && !creatingNew) {
+            items.add(ItemInner.asButton(R.drawable.msg_customize, LocaleController.getString(R.string.FeedFilters), false).whenClicked(v -> presentFragment(FeedFiltersActivity.ofFolder(filter.id))));
+            items.add(ItemInner.asShadow(null));
+        }
         if (!creatingNew) {
             items.add(ItemInner.asButton(0, LocaleController.getString(R.string.FilterDelete), true).whenClicked(this::deleteFolder));
             items.add(ItemInner.asShadow(null));
