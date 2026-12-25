@@ -144,29 +144,49 @@ public class DownscaleScrollableNoiseSuppressor {
             scaleX = scaleY = 1;
         }
 
-        public void setPrimaryEffect(RenderEffect renderEffect) {
+        private RenderEffect primaryEffect, primaryEffectTwin;
+        private boolean primaryEffectTwinUsed;
+
+        /** @param twin the same effect as another object, see {@link #onContentChanged} */
+        private void setPrimaryEffect(RenderEffect renderEffect, RenderEffect twin) {
+            primaryEffect = renderEffect;
+            primaryEffectTwin = twin;
+            primaryEffectTwinUsed = false;
             renderNodeDownsampled[0].setRenderEffect(renderEffect);
+        }
+
+        /**
+         * Android 12 may keep the result of a render effect until the effect object or the clip changes, whatever is
+         * drawn under it (fixed in AOSP as b/199242895). A glass drawn once per frame in the same place, e.g. the main
+         * tabs, then stays as it was: another object of the same effect makes the system apply it again.
+         */
+        private void onContentChanged() {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU || primaryEffectTwin == null) {
+                return;
+            }
+            primaryEffectTwinUsed = !primaryEffectTwinUsed;
+            renderNodeDownsampled[0].setRenderEffect(primaryEffectTwinUsed ? primaryEffectTwin : primaryEffect);
         }
 
         public void setPrimaryEffectBlur(float radius) {
             final float downsampledRadiusX = downscaleRadius(radius, scaleX);
             final float downsampledRadiusY = downscaleRadius(radius, scaleY);
-            setPrimaryEffect(RenderEffect.createBlurEffect(
-                downsampledRadiusX,
-                downsampledRadiusY,
-                Shader.TileMode.CLAMP
-            ));
+            setPrimaryEffect(
+                createBlurEffect(downsampledRadiusX, downsampledRadiusY),
+                createBlurEffect(downsampledRadiusX, downsampledRadiusY));
+        }
+
+        private RenderEffect createBlurEffect(float radiusX, float radiusY) {
+            return RenderEffect.createBlurEffect(radiusX, radiusY, Shader.TileMode.CLAMP);
         }
 
         public void setPrimaryEffectBlur(float radius, RenderEffect secondEffect) {
             final float downsampledRadiusX = downscaleRadius(radius, scaleX);
             final float downsampledRadiusY = downscaleRadius(radius, scaleY);
 
-            setPrimaryEffect(RenderEffect.createChainEffect(RenderEffect.createBlurEffect(
-                downsampledRadiusX,
-                downsampledRadiusY,
-                Shader.TileMode.CLAMP
-            ), secondEffect));
+            setPrimaryEffect(
+                RenderEffect.createChainEffect(createBlurEffect(downsampledRadiusX, downsampledRadiusY), secondEffect),
+                RenderEffect.createChainEffect(createBlurEffect(downsampledRadiusX, downsampledRadiusY), secondEffect));
         }
 
         public void setSecondaryEffect(int index, RenderEffect renderEffect) {
@@ -462,7 +482,9 @@ public class DownscaleScrollableNoiseSuppressor {
         }
 
         public void invalidate() {
+            renderNodesForBlur.onContentChanged();
             if (renderNodesForGlass != null) {
+                renderNodesForGlass.onContentChanged();
                 renderNodesForGlass.invalidateRenderNodes(renderNode);
                 renderNodesForBlur.invalidateRenderNodes(renderNodesForGlass.renderNodeRestored[0]);
             } else {
