@@ -118,6 +118,7 @@ public class ActionBar extends FrameLayout implements FactorAnimator.Target, The
     private boolean clipContent;
     private boolean interceptTouches = true;
     private boolean forceSkipTouches;
+    private boolean hiddenForTouches;
     private int extraHeight;
     private AnimatorSet actionModeAnimation;
     private View actionModeExtraView;
@@ -333,6 +334,13 @@ public class ActionBar extends FrameLayout implements FactorAnimator.Target, The
     @Override
     public boolean getMenuItemGlassRect(ActionBarMenuItem item, RectF out) {
         final int p = dp(6);
+        if (item == null) { // the menu of the back button, see openBackButtonMenu
+            if (glassDrawableBack != null) {
+                out.set(glassDrawableBack.getBounds());
+                out.inset(p, p);
+            }
+            return true;
+        }
         if (item.getParent() == menu && glassDrawableMenu != null && !doNotDrawGlassMenu && !glassOnlyBack
                 && searchFactor == 0 && getActionModeFactor() == 0 && !glassDrawableMenu.getBounds().isEmpty()) {
             out.set(glassDrawableMenu.getBounds());
@@ -350,7 +358,23 @@ public class ActionBar extends FrameLayout implements FactorAnimator.Target, The
 
     @Override
     public View getMenuView() {
-        return menu;
+        return isBackButtonInOverlay() ? backButtonImageView : menu;
+    }
+
+    @Override
+    public boolean isMenuCentered(ActionBarMenuItem item) {
+        return item == null;
+    }
+
+    /** For a screen without a way back: the button at the left opens a menu, which grows out of its glass. */
+    public void openBackButtonMenu(SimpleActionBarMenuOverlay overlay, ActionBarPopupWindow.ActionBarPopupWindowLayout content) {
+        if (glassDrawableBack != null && overlay != null) {
+            overlay.open((MenuOverlayHost) this, content);
+        }
+    }
+
+    private boolean isBackButtonInOverlay() {
+        return openMenuOverlay != null && openMenuItem == null;
     }
 
     @Override
@@ -528,6 +552,9 @@ public class ActionBar extends FrameLayout implements FactorAnimator.Target, The
             return true;
         }
         if (child == menu && openMenuItem != null && isMenuPillInOverlay()) {
+            return true;
+        }
+        if (child == backButtonImageView && isBackButtonInOverlay()) {
             return true;
         }
 
@@ -2062,6 +2089,9 @@ public class ActionBar extends FrameLayout implements FactorAnimator.Target, The
 
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (hiddenForTouches) {
+            return false;
+        }
         if (chatAvatarContainer != null && glassMode) {
             if (ev.getAction() == MotionEvent.ACTION_DOWN) {
                 final int x = (int) ev.getX();
@@ -2085,6 +2115,11 @@ public class ActionBar extends FrameLayout implements FactorAnimator.Target, The
         }
 
         return super.dispatchTouchEvent(ev);
+    }
+
+    /** The bar is transparent and keeps only its place: neither it nor its buttons take touches. */
+    public void setHiddenForTouches(boolean hidden) {
+        hiddenForTouches = hidden;
     }
 
     public static View findChildUnder(ViewGroup parent, float x, float y, View exclude) {
@@ -2534,7 +2569,9 @@ public class ActionBar extends FrameLayout implements FactorAnimator.Target, The
         }
         if (glassDrawableBack != null && hasBackButton) {
             glassDrawableBack.setBounds(0, t, s + p * 2, b);
-            glassDrawableBack.draw(canvas);
+            if (!isBackButtonInOverlay()) {
+                glassDrawableBack.draw(canvas);
+            }
         }
         if (glassDrawableMenu != null && menuWidth > 0 && !glassOnlyBack && !doNotDrawGlassMenu && !isMenuPillInOverlay()) {
             glassDrawableMenu.setBounds(getWidth() - Math.max(s, menuWidth) - p * 2, t, getWidth(), b);

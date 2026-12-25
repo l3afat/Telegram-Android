@@ -6,21 +6,21 @@ import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.BaseController;
 import org.telegram.messenger.FeedController;
 import org.telegram.messenger.MessageObject;
+import org.telegram.messenger.NotificationCenter;
 import org.telegram.tgnet.TLRPC;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.HashSet;
 
 /**
- * Search in the posts of a feed's folder: every channel is searched by the server, from the moment it was added to the
- * feed, and the results are merged by date, new ones first.
+ * The search of a chat, in the posts of a feed's folder: every channel is searched by the server, from the moment it was
+ * added to the feed, and the results are merged by date, new ones first. They are kept and shown where the ones of a chat
+ * are, see {@link org.telegram.messenger.MediaDataController#setFeedSearchResults}.
  */
 public class FeedSearch extends BaseController {
 
     private static final int PAGE = 20;
     private static final int MAX_REQUESTS = 8;
-    private static final int DELAY = 500;
 
     private static class Source {
         final long dialogId;
@@ -28,84 +28,57 @@ public class FeedSearch extends BaseController {
         int offsetId;
         int requestId;
         boolean ended;
+        /** What the server has besides the loaded: a channel's exact number is known when it is loaded to the end. */
+        int notLoadedCount;
 
         Source(long dialogId) {
             this.dialogId = dialogId;
         }
     }
 
-    private final Runnable onUpdate;
     private final int classGuid;
+    private final int folderId;
     private final ArrayList<Source> sources = new ArrayList<>();
     private final ArrayList<MessageObject> results = new ArrayList<>();
-    private final HashSet<String> albums = new HashSet<>();
-    private Runnable startRunnable;
     private String query = "";
     private int generation;
     private int target;
-    private int folderId;
+    private boolean loading;
+    private boolean firstPage;
+    private boolean jumpToMessage;
 
-    public FeedSearch(int account, int classGuid, Runnable onUpdate) {
+    public FeedSearch(int account, int classGuid, int folderId) {
         super(account);
         this.classGuid = classGuid;
-        this.onUpdate = onUpdate;
+        this.folderId = folderId;
     }
 
-    public ArrayList<MessageObject> getResults() {
-        return results;
-    }
-
-    public boolean isLoading() {
-        if (startRunnable != null) {
-            return true;
-        }
-        for (int i = 0; i < sources.size(); i++) {
-            if (sources.get(i).requestId != 0) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    public String getQuery() {
-        return query;
-    }
-
-    public void search(int folderId, ArrayList<Long> channels, String text) {
-        if (TextUtils.equals(query, text)) {
+    public void search(String text, boolean jump) {
+        cancel();
+        getMediaDataController().clearFoundMessageObjects();
+        getNotificationCenter().postNotificationName(NotificationCenter.chatSearchResultsLoading, classGuid);
+        if (TextUtils.isEmpty(text)) {
             return;
         }
-        cancel();
         query = text;
-        this.folderId = folderId;
-        if (!TextUtils.isEmpty(text)) {
-            final ArrayList<Long> dialogIds = new ArrayList<>(channels);
-            AndroidUtilities.runOnUIThread(startRunnable = () -> {
-                startRunnable = null;
-                for (long dialogId : dialogIds) {
-                    sources.add(new Source(dialogId));
-                }
-                target = PAGE;
-                pump();
-            }, DELAY);
+        for (long dialogId : FeedController.getInstance(currentAccount).getChannels(folderId)) {
+            sources.add(new Source(dialogId));
         }
-        onUpdate.run();
+        firstPage = true;
+        load(jump);
     }
 
-    public void loadMore() {
-        if (!isLoading() && !sources.isEmpty() && target <= results.size()) {
-            target = results.size() + PAGE;
-            pump();
+    /** @param jump to go to the next post when it is loaded */
+    public void loadMore(boolean jump) {
+        if (loading) {
+            jumpToMessage |= jump;
+        } else if (!isEnded()) {
+            load(jump);
         }
     }
 
     public void cancel() {
         generation++;
-        query = "";
-        if (startRunnable != null) {
-            AndroidUtilities.cancelRunOnUIThread(startRunnable);
-            startRunnable = null;
-        }
         for (int i = 0; i < sources.size(); i++) {
             if (sources.get(i).requestId != 0) {
                 getConnectionsManager().cancelRequest(sources.get(i).requestId, true);
@@ -113,18 +86,44 @@ public class FeedSearch extends BaseController {
         }
         sources.clear();
         results.clear();
-        albums.clear();
+        loading = false;
+        query = "";
+    }
+
+    public boolean isFound(MessageObject message) {
+        for (int i = 0; i < results.size(); i++) {
+            if (results.get(i).getId() == message.getId() && results.get(i).getDialogId() == message.getDialogId()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean isEnded() {
+        for (int i = 0; i < sources.size(); i++) {
+            if (!sources.get(i).ended || !sources.get(i).found.isEmpty()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void load(boolean jump) {
+        loading = true;
+        jumpToMessage = jump;
+        target = results.size() + PAGE;
+        pump();
     }
 
     /** Takes the newest post of all the channels until a page is full; it needs at least one post of every channel. */
     private void pump() {
+        final int shown = target - PAGE;
         while (results.size() < target) {
             Source newest = null;
             int requests = 0;
             boolean waiting = false;
             for (int i = 0; i < sources.size(); i++) {
-                final Source source = sources.get(i);
-                if (source.requestId != 0) {
+                if (sources.get(i).requestId != 0) {
                     requests++;
                 }
             }
@@ -135,27 +134,37 @@ public class FeedSearch extends BaseController {
                         waiting = true;
                         if (source.requestId == 0 && requests < MAX_REQUESTS) {
                             requests++;
-                            load(source);
+                            request(source);
                         }
                     }
                 } else if (newest == null || source.found.peek().messageOwner.date > newest.found.peek().messageOwner.date) {
                     newest = source;
                 }
             }
-            if (waiting || newest == null) {
+            if (waiting) {
+                return;
+            }
+            if (newest == null) {
                 break;
             }
-            final MessageObject messageObject = newest.found.poll();
-            if (messageObject.getGroupId() == 0 || albums.add(newest.dialogId + "_" + messageObject.getGroupId())) {
-                results.add(messageObject);
-            }
+            results.add(newest.found.poll());
         }
-        onUpdate.run();
+        loading = false;
+        int count = results.size();
+        for (int i = 0; i < sources.size(); i++) {
+            count += sources.get(i).found.size() + sources.get(i).notLoadedCount;
+        }
+        final boolean added = results.size() > shown;
+        final int position = firstPage ? 0 : jumpToMessage && added ? shown : getMediaDataController().getSearchPosition();
+        final boolean jump = jumpToMessage && (firstPage || added);
+        firstPage = false;
+        getMediaDataController().setFeedSearchResults(classGuid, query, results, position, count, isEnded(), jump);
     }
 
-    private void load(Source source) {
+    private void request(Source source) {
         final int requestGeneration = generation;
         final String requestQuery = query;
+        final boolean isHashtag = requestQuery.trim().startsWith("#") || requestQuery.trim().startsWith("$");
         final FeedController feed = FeedController.getInstance(currentAccount);
         final TLRPC.TL_messages_search req = new TLRPC.TL_messages_search();
         req.peer = getMessagesController().getInputPeer(source.dialogId);
@@ -169,8 +178,11 @@ public class FeedSearch extends BaseController {
             if (response instanceof TLRPC.messages_Messages) {
                 final TLRPC.messages_Messages res = (TLRPC.messages_Messages) response;
                 for (int i = 0; i < res.messages.size(); i++) {
-                    final MessageObject messageObject = new MessageObject(currentAccount, res.messages.get(i), false, true);
-                    messageObject.setQuery(requestQuery);
+                    final MessageObject messageObject = new MessageObject(currentAccount, res.messages.get(i), null, null, null, null, null, true, true, 0, false, false, false);
+                    if (messageObject.hasValidGroupId()) {
+                        messageObject.isPrimaryGroupMessage = true;
+                    }
+                    messageObject.setQuery(requestQuery, !isHashtag);
                     loaded.add(messageObject);
                 }
             }
@@ -179,11 +191,13 @@ public class FeedSearch extends BaseController {
                     return;
                 }
                 source.requestId = 0;
+                source.ended = true;
                 if (response instanceof TLRPC.messages_Messages) {
                     final TLRPC.messages_Messages res = (TLRPC.messages_Messages) response;
                     getMessagesStorage().putUsersAndChats(res.users, res.chats, true, true);
                     getMessagesController().putUsers(res.users, false);
                     getMessagesController().putChats(res.chats, false);
+                    final int before = source.offsetId == 0 ? res.count : source.notLoadedCount;
                     for (int i = 0; i < loaded.size(); i++) {
                         final MessageObject messageObject = loaded.get(i);
                         source.offsetId = source.offsetId == 0 ? messageObject.getId() : Math.min(source.offsetId, messageObject.getId());
@@ -192,8 +206,9 @@ public class FeedSearch extends BaseController {
                         }
                     }
                     source.ended = loaded.size() < PAGE;
+                    source.notLoadedCount = source.ended ? 0 : Math.max(0, before - loaded.size());
                 } else {
-                    source.ended = true;
+                    source.notLoadedCount = 0;
                 }
                 pump();
             });

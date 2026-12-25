@@ -48,6 +48,7 @@ import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.ForegroundColorSpanThemable;
 import org.telegram.ui.ActionBar.ThemeBind;
 import org.telegram.ui.Cells.DialogCell;
+import org.telegram.ui.ChatActivity;
 import org.telegram.ui.Components.AvatarsDrawable;
 import org.telegram.ui.Components.CubicBezierInterpolator;
 import org.telegram.ui.Components.FlickerLoadingView;
@@ -79,6 +80,7 @@ public class MessagesSearchAdapter extends RecyclerListView.SelectionAdapter imp
     private int searchType;
 
     private boolean isSavedMessages;
+    private final boolean isFeed;
 
     public MessagesSearchAdapter(Context context, BaseFragment fragment, Theme.ResourcesProvider resourcesProvider, int searchType, boolean isSavedMessages) {
         this.resourcesProvider = resourcesProvider;
@@ -86,6 +88,7 @@ public class MessagesSearchAdapter extends RecyclerListView.SelectionAdapter imp
         this.fragment = fragment;
         this.searchType = searchType;
         this.isSavedMessages = isSavedMessages;
+        isFeed = fragment instanceof ChatActivity && ((ChatActivity) fragment).isFeed();
     }
 
     public String storiesListQuery;
@@ -161,7 +164,8 @@ public class MessagesSearchAdapter extends RecyclerListView.SelectionAdapter imp
         ArrayList<MessageObject> searchResults = searchType == 0 ? MediaDataController.getInstance(currentAccount).getFoundMessageObjects() : HashtagSearchController.getInstance(currentAccount).getMessages(searchType);
         for (int i = 0; i < searchResults.size(); ++i) {
             MessageObject m = searchResults.get(i);
-            if ((!m.hasValidGroupId() || m.isPrimaryGroupMessage) && !messageIds.contains(m.getId())) {
+            // ids of posts repeat between the channels of the feed
+            if ((!m.hasValidGroupId() || m.isPrimaryGroupMessage) && (isFeed || !messageIds.contains(m.getId()))) {
                 searchResultMessages.add(m);
                 messageIds.add(m.getId());
             }

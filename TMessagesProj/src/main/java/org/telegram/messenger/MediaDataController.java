@@ -4141,6 +4141,36 @@ public class MediaDataController extends BaseController {
         getNotificationCenter().postNotificationName(NotificationCenter.chatSearchResultsAvailable, guid, 0, getMask(), getUserConfig().getClientUserId(), lastReturnedNum, getSearchCount(), true);
     }
 
+    /** The results of {@link org.telegram.ui.FeedSearch}, shown as the ones of a chat. */
+    public void setFeedSearchResults(int guid, String query, ArrayList<MessageObject> results, int num, int count, boolean reached, boolean jumpToMessage) {
+        if (reqId != 0) {
+            getConnectionsManager().cancelRequest(reqId, true);
+            reqId = 0;
+        }
+        lastReqId++; // an answer to another chat's search does not come here
+        loadingMoreSearchMessages = false;
+        loadingSearchLocal = false;
+        loadedPredirectedSearchLocal = false;
+        lastMergeDialogId = 0;
+        lastReaction = null;
+        lastSearchQuery = query;
+        messagesSearchEndReached[0] = reached;
+        messagesSearchEndReached[1] = true;
+        messagesSearchCount[0] = count;
+        messagesSearchCount[1] = 0;
+        messagesLocalSearchCount = 0;
+        searchLocalResultMessages.clear();
+        searchServerResultMessagesMap[0].clear();
+        searchServerResultMessagesMap[1].clear();
+        searchServerResultMessages.clear();
+        searchServerResultMessages.addAll(results);
+        searchResultMessages.clear();
+        searchResultMessages.addAll(results);
+        lastReturnedNum = num;
+        final MessageObject messageObject = num < results.size() ? results.get(num) : null;
+        getNotificationCenter().postNotificationName(NotificationCenter.chatSearchResultsAvailable, guid, messageObject != null ? messageObject.getId() : 0, getMask(), messageObject != null ? messageObject.getDialogId() : 0L, lastReturnedNum, getSearchCount(), jumpToMessage);
+    }
+
     public String getLastSearchQuery() {
         return lastSearchQuery;
     }

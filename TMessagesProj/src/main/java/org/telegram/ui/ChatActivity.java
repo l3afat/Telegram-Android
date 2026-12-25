@@ -3381,6 +3381,7 @@ public class ChatActivity extends BaseFragment implements
 
     private int feedFolderId;
     private FeedLoader feedLoader;
+    private FeedSearch feedSearch;
     private final LongSparseArray<FeedPeer> feedPeers = new LongSparseArray<>();
     /** The feed opens or scrolls at this post. */
     private MessageObject feedTargetObject;
@@ -3398,8 +3399,8 @@ public class ChatActivity extends BaseFragment implements
     private FeedDelegate feedDelegate;
 
     public interface FeedDelegate {
-        /** The header with the actions for the selected posts goes over the header of the feed. */
-        void onFeedActionModeChanged(float factor);
+        /** The header with the actions for the selected posts, or with the search, goes over the header of the feed. */
+        void onFeedHeaderChanged(float actionModeFactor, float searchFactor);
     }
 
     public void setFeedDelegate(FeedDelegate delegate) {
@@ -3419,9 +3420,33 @@ public class ChatActivity extends BaseFragment implements
         }
     }
 
-    /** The feed's folders change by swipe, but not while posts or a text are being selected. */
+    /** The search is only in the open folder, and its tabs are hidden meanwhile. */
+    private float getVisibleFeedTabsHeight() {
+        return feedTabsHeight * (1f - animatorSearchFieldVisibility.getFloatValue());
+    }
+
+    public boolean isFeedSearching() {
+        return actionBar != null && actionBar.isSearchFieldVisible();
+    }
+
+    /** What {@link MediaDataController#searchMessagesInChat} does for a chat, for all the channels of the folder. */
+    private void searchInFeed(String query, boolean jumpToMessage) {
+        if (feedSearch == null) {
+            feedSearch = new FeedSearch(currentAccount, classGuid, feedFolderId);
+        }
+        feedSearch.search(query, jumpToMessage);
+    }
+
+    private boolean isMessageFound(MessageObject message) {
+        if (isFeed()) {
+            return feedSearch != null && feedSearch.isFound(message);
+        }
+        return getMediaDataController().isMessageFound(message.getId(), message.getDialogId() == mergeDialogId);
+    }
+
+    /** The feed's folders change by swipe, but not in the search nor while posts or a text are being selected. */
     public boolean canSwipeFeedFolders() {
-        return (actionBar == null || !actionBar.isActionModeShowed()) && (textSelectionHelper == null || !textSelectionHelper.isInSelectionMode());
+        return !isFeedSearching() && (actionBar == null || !actionBar.isActionModeShowed()) && (textSelectionHelper == null || !textSelectionHelper.isInSelectionMode());
     }
 
     /** Draws the feed under the glass of the header and of the tabs of the main screen. */
@@ -3442,11 +3467,6 @@ public class ChatActivity extends BaseFragment implements
         openAnimationEnded = true;
         // there is no opening animation that would end this
         NotificationCenter.getGlobalInstance().onAnimationFinish(transitionAnimationGlobalIndex);
-    }
-
-    public void scrollFeedToPost(MessageObject messageObject) {
-        feedFocus(messageObject.getDialogId());
-        scrollToMessageId(messageObject.getId(), 0, true, 0, true, 0);
     }
 
     public void scrollFeedToEnd() {
@@ -3781,6 +3801,9 @@ public class ChatActivity extends BaseFragment implements
             }
             if (feedLoader != null) {
                 feedLoader.destroy();
+            }
+            if (feedSearch != null) {
+                feedSearch.cancel();
             }
         } else {
             getMessagesController().setLastCreatedDialogId(dialog_id, chatMode == MODE_SCHEDULED, false);
@@ -4641,9 +4664,9 @@ public class ChatActivity extends BaseFragment implements
         }
         actionBar.setOnActionModeFactorChangeListener(() -> {
             checkUi_avatarContainerVisibility();
-            checkUi_feedActionMode();
+            checkUi_feedHeader();
         });
-        checkUi_feedActionMode();
+        checkUi_feedHeader();
 
         ActionBarMenu menu = actionBar.createMenu();
 
@@ -8167,6 +8190,10 @@ public class ChatActivity extends BaseFragment implements
                             loading = true;
                             waitingForLoad.add(lastLoadIndex);
                             HashtagSearchController.getInstance(currentAccount).searchHashtag(searchingHashtag, classGuid, searchType, lastLoadIndex++);
+                        }
+                    } else if (isFeed()) {
+                        if (feedSearch != null) {
+                            feedSearch.loadMore(false);
                         }
                     } else {
                         getMediaDataController().loadMoreSearchMessages(true);
@@ -12984,7 +13011,7 @@ public class ChatActivity extends BaseFragment implements
         if (!invalidateChatListViewTopPadding || chatListView == null || (fixedKeyboardHeight > 0 && searchExpandProgress == 0)) {
             return;
         }
-        float pinnedViewH = Math.max(getTopPanelHeightWithPadding(dp(7)), newsReservePinned ? dp(48 + 7) : 0) + feedTabsHeight
+        float pinnedViewH = Math.max(getTopPanelHeightWithPadding(dp(7)), newsReservePinned ? dp(48 + 7) : 0) + getVisibleFeedTabsHeight()
             + (actionBarSearchTags != null ? dp((28 + 7) * actionBarSearchTags.shownT) : 0)
             + (dp(36 + 7) * getHashtagTabsShownT());
 
@@ -13129,7 +13156,7 @@ public class ChatActivity extends BaseFragment implements
     }
 
     private void checkUi_topPanelPositions() {
-        float ty = contentPanTranslation + feedTabsHeight;
+        float ty = contentPanTranslation + getVisibleFeedTabsHeight();
 
         if (actionBarSearchTags != null) {
             actionBarSearchTags.setTranslationY(ty);
@@ -22352,6 +22379,14 @@ public class ChatActivity extends BaseFragment implements
                 id == NotificationCenter.joinedGroup || id == NotificationCenter.chatOnlineCountDidLoad || id == NotificationCenter.onReceivedChannelDifference ||
                 id == NotificationCenter.messagesRead) {
             // about the screen of one chat; posts read outside the feed come with feedPostsHidden
+            return;
+        }
+        if (id == NotificationCenter.chatSearchResultsAvailable) {
+            // the screen goes to the found post, and stays with its channel
+            if (classGuid == (Integer) args[0] && (Boolean) args[6]) {
+                feedFocus((Long) args[3]);
+            }
+            didReceivedNotificationOther(id, account, args);
             return;
         }
         final long focusedDialogId = dialog_id;
@@ -37393,7 +37428,7 @@ public class ChatActivity extends BaseFragment implements
                     cell.setHighlightedPoll(highlightPollOptionId);
                 } else if (chatMode == MODE_SEARCH && searchingHashtag != null && searchingQuery != null) {
                     cell.setHighlightedText(searchingQuery);
-                } else if (searchItem != null && searchItemVisible && messageObject != null && getMediaDataController().isMessageFound(messageObject.getId(), messageObject.getDialogId() == mergeDialogId) && getMediaDataController().getLastSearchQuery() != null) {
+                } else if (searchItem != null && searchItemVisible && messageObject != null && isMessageFound(messageObject) && getMediaDataController().getLastSearchQuery() != null) {
                     cell.setHighlightedText(getMediaDataController().getLastSearchQuery());
                 } else {
                     cell.setHighlightedText(null);
@@ -37610,6 +37645,10 @@ public class ChatActivity extends BaseFragment implements
         if (searchItem != null) {
             searchItem.setSearchFieldText(text, false);
         }
+        if (isFeed()) {
+            searchInFeed(searchingQuery = (text == null ? "" : text), !TextUtils.isEmpty(text));
+            return;
+        }
         getMediaDataController().searchMessagesInChat(searchingQuery = (text == null ? "" : text), dialog_id, mergeDialogId, classGuid, 0, threadMessageId, false, searchingUserMessages, searchingChatMessages, !TextUtils.isEmpty(text), searchingReaction);
         updatePinnedMessageView(true);
     }
@@ -37623,7 +37662,7 @@ public class ChatActivity extends BaseFragment implements
             return;
         }
 
-        if (isFeed()) { // the search of a chat is in its header: it opens in the channel of the post
+        if (isFeed()) { // a hashtag of a post opens in the channel of the post
             final ChatActivity chatActivity = ChatActivity.of(dialog_id);
             if (presentFragment(chatActivity)) {
                 chatActivity.openHashtagSearch(hashtag, forcePublic);
@@ -40665,7 +40704,7 @@ public class ChatActivity extends BaseFragment implements
 
                 if (chatMode == MODE_SEARCH && searchingHashtag != null && searchingQuery != null) {
                     messageCell.setHighlightedText(searchingQuery);
-                } else if (searchContainer != null && searchContainer.getVisibility() == View.VISIBLE && getMediaDataController().isMessageFound(message.getId(), message.getDialogId() == mergeDialogId) && getMediaDataController().getLastSearchQuery() != null) {
+                } else if (searchContainer != null && searchContainer.getVisibility() == View.VISIBLE && isMessageFound(message) && getMediaDataController().getLastSearchQuery() != null) {
                     messageCell.setHighlightedText(getMediaDataController().getLastSearchQuery());
                 } else {
                     messageCell.setHighlightedText(null);
@@ -41145,6 +41184,9 @@ public class ChatActivity extends BaseFragment implements
             searchItemVisible = false;
             // after the flag: with it still set the sidebar's button stays hidden and the ⋮ comes back in its place
             updateTopicsPanelItem();
+            if (feedSearch != null) {
+                feedSearch.cancel();
+            }
             getMediaDataController().clearFoundMessageObjects();
             if (searchType == SEARCH_CHANNEL_POSTS) {
                 HashtagSearchController.getInstance(currentAccount).clearSearchResults(SEARCH_CHANNEL_POSTS);
@@ -41285,6 +41327,10 @@ public class ChatActivity extends BaseFragment implements
                 hashtagSearchTabs.tabs.scrollToTab(defaultSearchPage, defaultSearchPage);
             }
 
+            if (isFeed()) {
+                searchInFeed(searchingQuery, true);
+                return;
+            }
             getMediaDataController().searchMessagesInChat(searchingQuery, dialog_id, mergeDialogId, classGuid, 0, threadMessageId, searchingUserMessages, searchingChatMessages, searchingReaction);
         }
 
@@ -48721,7 +48767,10 @@ public class ChatActivity extends BaseFragment implements
 
     private float calculateInputIslandHeight(boolean target) {
         if (isFeed()) { // the tabs of the main screen are in place of the input field
-            return dp(DialogsActivity.MAIN_TABS_HEIGHT);
+            final float search = target
+                ? (bottomViewsVisibilityController.getCurrentPriorityContainerId() == MESSAGE_SEARCH_CONTAINER ? 1 : 0)
+                : bottomViewsVisibilityController.getVisibility(MESSAGE_SEARCH_CONTAINER);
+            return lerp(dp(DialogsActivity.MAIN_TABS_HEIGHT), dp(44), search);
         }
         final float enterViewIslandHeight = Math.max(
             chatActivityEnterView != null ? chatActivityEnterView.getIslandTotalHeight(target): 0, dp(44));
@@ -48810,7 +48859,7 @@ public class ChatActivity extends BaseFragment implements
             fadeHeight += actionBar.getMeasuredHeight();
             fadeHeight += dp(7 - 6);
         }
-        fadeHeight += getTopPanelHeightWithPadding(dp(7)) + feedTabsHeight;
+        fadeHeight += getTopPanelHeightWithPadding(dp(7)) + getVisibleFeedTabsHeight();
         if (topicsTabs != null) {
             fadeHeight += getTopicTabsSideSize(TopicsTabsView.Position.TOP);
         }
@@ -48931,18 +48980,20 @@ public class ChatActivity extends BaseFragment implements
         chatListView.setVisibility(visible ? View.VISIBLE : View.INVISIBLE);
     }
 
-    /** The feed has a header of its own: this one only shows the actions for the selected posts. */
-    private void checkUi_feedActionMode() {
+    /** The feed has a header of its own: this one only shows the search and the actions for the selected posts. */
+    private void checkUi_feedHeader() {
         if (!isFeed()) {
             return;
         }
-        final float factor = actionBar.getActionModeFactor();
-        actionBar.setAlpha(factor);
+        final float actionModeFactor = actionBar.getActionModeFactor();
+        final float searchFactor = animatorSearchFieldVisibility.getFloatValue();
+        actionBar.setAlpha(Math.max(actionModeFactor, searchFactor));
+        actionBar.setHiddenForTouches(actionModeFactor == 0 && searchFactor == 0 && !isFeedSearching());
         if (chatActivityFadeView != null) {
             checkUi_topFade();
         }
         if (feedDelegate != null) {
-            feedDelegate.onFeedActionModeChanged(factor);
+            feedDelegate.onFeedHeaderChanged(actionModeFactor, searchFactor);
         }
     }
 
@@ -48995,6 +49046,11 @@ public class ChatActivity extends BaseFragment implements
             checkUi_avatarContainerVisibility();
             if (actionBar != null) {
                 actionBar.setSearchFactor(factor);
+                if (isFeed()) {
+                    invalidateChatListViewTopPadding();
+                    checkUi_topPanelPositions();
+                    checkUi_feedHeader();
+                }
             }
         } else if (id == ANIMATOR_ID_SEARCH_HASHTAG_HISTORY_VISIBILITY) {
             checkUi_hashtagSearchHistoryVisibility();
@@ -49079,7 +49135,7 @@ public class ChatActivity extends BaseFragment implements
             bottomOverlay.setTranslationY(dp(54) * hideFactor);
         }
         if (chatInputViewsContainer != null) {
-            chatInputViewsContainer.setInputBubbleAlpha(isFeed() ? 0 : (int) (255 * (1f - hideFactor)));
+            chatInputViewsContainer.setInputBubbleAlpha((int) (255 * (1f - hideFactor) * (isFeed() ? bottomViewsVisibilityController.getVisibility(MESSAGE_SEARCH_CONTAINER) : 1f)));
             chatInputViewsContainer.setInputBubbleTranslationY(dp(54) * hideFactor);
         }
         updateEnterViewGestureExclusionRects();
@@ -49232,6 +49288,14 @@ public class ChatActivity extends BaseFragment implements
     private void goToNextOrPrevSearchMessage(boolean searchUp) {
         if (chatMode == MODE_SEARCH) {
             HashtagSearchController.getInstance(currentAccount).jumpToMessage(classGuid, hashtagSearchSelectedIndex + (searchUp ? 1 : -1), searchType);
+        } else if (isFeed()) {
+            final int position = getMediaDataController().getSearchPosition() + (searchUp ? 1 : -1);
+            if (position < getMediaDataController().searchResultMessages.size()) {
+                getMediaDataController().jumpToSearchedMessage(classGuid, position);
+            } else if (feedSearch != null) {
+                feedSearch.loadMore(true);
+            }
+            showMessagesSearchListView(false);
         } else {
             getMediaDataController().searchMessagesInChat(null, dialog_id, mergeDialogId, classGuid, searchUp ? (reversed ? 2 : 1) : (reversed ? 1 : 2), threadMessageId, searchingUserMessages, searchingChatMessages, searchingReaction);
             showMessagesSearchListView(false);
