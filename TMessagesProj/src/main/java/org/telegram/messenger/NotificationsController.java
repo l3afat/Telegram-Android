@@ -124,6 +124,7 @@ public class NotificationsController extends BaseController implements Notificat
     private final HashSet<Long> openedInBubbleDialogs = new HashSet<>();
     private final ArrayList<StoryNotification> storyPushMessages = new ArrayList<>();
     private final LongSparseArray<StoryNotification> storyPushMessagesDict = new LongSparseArray<>();
+    private final HashSet<Long> openedInFeedDialogs = new HashSet<>();
     private long openedDialogId = 0;
     private long openedTopicId = 0;
     private int lastButtonId = 5000;
@@ -452,6 +453,7 @@ public class NotificationsController extends BaseController implements Notificat
             wearNotificationsIds.clear();
             lastWearNotifiedMessageId.clear();
             openedInBubbleDialogs.clear();
+            openedInFeedDialogs.clear();
             delayedPushMessages.clear();
             notifyCheck = false;
             lastBadgeCount = 0;
@@ -510,6 +512,18 @@ public class NotificationsController extends BaseController implements Notificat
             openedDialogId = dialog_id;
             openedTopicId = topicId;
         });
+    }
+
+    /** The feed is open: its channels are open all at once. */
+    public void setOpenedInFeed(ArrayList<Long> dialogIds) {
+        notificationsQueue.postRunnable(() -> {
+            openedInFeedDialogs.clear();
+            openedInFeedDialogs.addAll(dialogIds);
+        });
+    }
+
+    private boolean isDialogOpened(long dialogId) {
+        return dialogId == openedDialogId || openedInFeedDialogs.contains(dialogId);
     }
 
     public void setOpenedInBubble(long dialogId, boolean opened) {
@@ -1250,7 +1264,7 @@ public class NotificationsController extends BaseController implements Notificat
 
                 long originalDialogId = dialogId;
                 long topicId = MessageObject.getTopicId(currentAccount, messageObject.messageOwner, getMessagesController().isForum(messageObject));
-                if (dialogId == openedDialogId && ApplicationLoader.isScreenOn && !messageObject.isStoryReactionPush && !messageObject.isOauthPush) {
+                if (isDialogOpened(dialogId) && ApplicationLoader.isScreenOn && !messageObject.isStoryReactionPush && !messageObject.isOauthPush) {
                     if (!isFcm) {
                         playInChatSound();
                     }
@@ -1636,7 +1650,7 @@ public class NotificationsController extends BaseController implements Notificat
                         }
                         settingsCache.put(dialog_id, value);
                     }
-                    if (!value || dialog_id == openedDialogId && ApplicationLoader.isScreenOn) {
+                    if (!value || isDialogOpened(dialog_id) && ApplicationLoader.isScreenOn) {
                         continue;
                     }
                     if (sparseArray == null) {
@@ -1711,7 +1725,7 @@ public class NotificationsController extends BaseController implements Notificat
                         }
                         settingsCache.put(dialogId, value);
                     }
-                    if (!value || dialogId == openedDialogId && ApplicationLoader.isScreenOn) {
+                    if (!value || isDialogOpened(dialogId) && ApplicationLoader.isScreenOn) {
                         continue;
                     }
                     if (mid != 0) {

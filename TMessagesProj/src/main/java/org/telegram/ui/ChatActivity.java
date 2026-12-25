@@ -165,6 +165,7 @@ import org.telegram.messenger.DownloadController;
 import org.telegram.messenger.Emoji;
 import org.telegram.messenger.EmojiData;
 import org.telegram.messenger.FactCheckController;
+import org.telegram.messenger.FeedController;
 import org.telegram.messenger.FileLoader;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.FlagSecureReason;
@@ -1340,7 +1341,7 @@ public class ChatActivity extends BaseFragment implements
         public boolean needPostpone(int id, int currentAccount, Object[] args) {
             if (id == NotificationCenter.didReceiveNewMessages) {
                 long did = (Long) args[0];
-                if (firstLoading && did == dialog_id) {
+                if (firstLoading && (did == dialog_id || feedPeers.indexOfKey(did) >= 0)) {
                     return true;
                 }
             }
@@ -2751,6 +2752,7 @@ public class ChatActivity extends BaseFragment implements
         scrollToTopOnResume = arguments.getBoolean("scrollToTopOnResume", false);
         needRemovePreviousSameChatActivity = arguments.getBoolean("need_remove_previous_same_chat_activity", true);
         justCreatedChat = arguments.getBoolean("just_created_chat", false);
+        feedFolderId = arguments.getInt("feed_folder", 0);
         wallpaperRandomSeed = Utilities.random.nextLong();
         if (quickReplyShortcut != null) {
             QuickRepliesController.QuickReply quickReply = QuickRepliesController.getInstance(currentAccount).findReply(quickReplyShortcut);
@@ -2895,6 +2897,9 @@ public class ChatActivity extends BaseFragment implements
         }
 
         dialog_id_Long = dialog_id;
+        if (isFeed() && !onFeedCreate()) {
+            return false;
+        }
 
         transitionAnimationGlobalIndex = NotificationCenter.getGlobalInstance().setAnimationInProgress(transitionAnimationGlobalIndex, new int[0]);
 
@@ -3026,6 +3031,7 @@ public class ChatActivity extends BaseFragment implements
             .add(NotificationCenter.botForumDraftUpdate)
             .add(NotificationCenter.botForumDraftDelete)
             .add(NotificationCenter.joinedGroup)
+            .add(NotificationCenter.feedPostsHidden)
             .addGlobal(NotificationCenter.emojiLoaded)
             .addGlobal(NotificationCenter.invalidateMotionBackground)
             .addGlobal(NotificationCenter.didSetNewWallpapper)
@@ -3064,6 +3070,10 @@ public class ChatActivity extends BaseFragment implements
             if (highlightMessageId == startLoadFromMessageId) {
                 needSelectFromMessageId = true;
             }
+        } else if (isFeed()) {
+            for (int i = 0; i < feedPeers.size(); i++) {
+                getMessagesController().setLastCreatedDialogId(feedPeers.keyAt(i), false, true);
+            }
         } else {
             getMessagesController().setLastCreatedDialogId(dialog_id, chatMode == MODE_SCHEDULED, true);
             if (chatMode == 0) {
@@ -3092,7 +3102,9 @@ public class ChatActivity extends BaseFragment implements
         }
 
         loadInfo = false;
-        if (currentChat != null) {
+        if (isFeed()) {
+            chatInfo = getMessagesController().getChatFull(currentChat.id);
+        } else if (currentChat != null) {
             chatInfo = getMessagesController().getChatFull(currentChat.id);
             groupCall = getMessagesController().getGroupCall(currentChat.id, true);
             if (ChatObject.isChannel(currentChat) && !getMessagesController().isChannelAdminsLoaded(currentChat.id) && !ChatObject.isMonoForum(currentChat)) {
@@ -3132,7 +3144,7 @@ public class ChatActivity extends BaseFragment implements
         }
         newsPreviewMessage = null;
         // Any other chat screen (not a thread's) ends a visit an earlier one had.
-        if (chatMode == MODE_DEFAULT && !isThreadChat()) org.telegram.messenger.FeedReports.openChat(currentAccount, this);
+        if (chatMode == MODE_DEFAULT && !isThreadChat() && !isFeed()) org.telegram.messenger.FeedReports.openChat(currentAccount, this);
         if (feedOpenPost != null) org.telegram.messenger.FeedReports.event(currentAccount, feedOpenPost);
         feedOpenPost = null; // once: a tablet's layout change runs onFragmentCreate again
         if (chatMode != MODE_PINNED && !forceHistoryEmpty) {
@@ -3158,7 +3170,7 @@ public class ChatActivity extends BaseFragment implements
                     }
                 }
             }
-            if (AndroidUtilities.isTablet() && !isComments) {
+            if (AndroidUtilities.isTablet() && !isComments && !isFeed()) {
                 getNotificationCenter().postNotificationName(NotificationCenter.openedChatChanged, dialog_id, getTopicId(), false);
             }
 
@@ -3308,6 +3320,10 @@ public class ChatActivity extends BaseFragment implements
             return;
         }
         firstMessagesLoaded = true;
+        if (isFeed()) {
+            feedFirstLoad();
+            return;
+        }
         final Runnable load = () -> {
             waitingForLoad.add(lastLoadIndex);
             if (chatMode == MODE_SEARCH) {
@@ -3335,6 +3351,315 @@ public class ChatActivity extends BaseFragment implements
             }
         };
         getMessagesController().checkSensitive(this, dialog_id, load, this::finishFragment);
+    }
+
+    // The feed: one history of several channels' posts, each still shown and handled as a post of its own channel.
+    // Ids of posts repeat between channels, so everything here that belongs to a channel is kept per channel, and the
+    // screen is switched (feedFocus) to the channel of the post it works with.
+
+    public static class FeedPeer {
+        final long dialogId;
+        final TLRPC.Chat chat;
+        TLRPC.ChatFull chatInfo;
+        SparseArray<MessageObject> messagesDict = new SparseArray<>();
+        SparseArray<MessageObject> repliesMessagesDict = new SparseArray<>();
+        SparseArray<ArrayList<Integer>> replyMessageOwners = new SparseArray<>();
+        int maxMessageId = Integer.MAX_VALUE;
+        int minMessageId = Integer.MIN_VALUE;
+        int maxDate = Integer.MIN_VALUE;
+        int minDate;
+
+        // the last post on the screen, while the visible part is being updated
+        int visibleMaxId;
+        int visibleMaxDate;
+
+        FeedPeer(long dialogId, TLRPC.Chat chat) {
+            this.dialogId = dialogId;
+            this.chat = chat;
+        }
+    }
+
+    private int feedFolderId;
+    private FeedLoader feedLoader;
+    private final LongSparseArray<FeedPeer> feedPeers = new LongSparseArray<>();
+    /** The feed opens or scrolls at this post. */
+    private MessageObject feedTargetObject;
+    /** "Unread messages" goes above this post. */
+    private MessageObject feedUnreadObject;
+    private boolean feedUnreadPending;
+    private boolean feedOlderEnded;
+    private boolean feedNewerEnded;
+    private boolean feedJumpToDate;
+    private long feedReturnDialogId;
+    private long feedHighlightDialogId;
+    private boolean feedNoForwardsVisible;
+    /** The height of the folder tabs under the header, which belongs to {@link FeedActivity}. */
+    private int feedTabsHeight;
+    private FeedDelegate feedDelegate;
+
+    public interface FeedDelegate {
+        /** The header with the actions for the selected posts goes over the header of the feed. */
+        void onFeedActionModeChanged(float factor);
+    }
+
+    public void setFeedDelegate(FeedDelegate delegate) {
+        feedDelegate = delegate;
+    }
+
+    public int getFeedFolderId() {
+        return feedFolderId;
+    }
+
+    public void setFeedTabsHeight(int height) {
+        if (feedTabsHeight != height) {
+            feedTabsHeight = height;
+            invalidateChatListViewTopPadding();
+            checkUi_topFade();
+        }
+    }
+
+    public boolean isFeedActionMode() {
+        return actionBar != null && actionBar.isActionModeShowed();
+    }
+
+    /** Draws the feed under the glass of the header and of the tabs of the main screen. */
+    public void drawFeed(Canvas canvas, RectF position) {
+        if (contentView == null) {
+            return;
+        }
+        final GlassSource wallpaper = navbarContentSourceWallpaper.getSource();
+        if (wallpaper != null) {
+            wallpaper.draw(canvas, position.left, position.top, position.right, position.bottom);
+        }
+        contentView.mDrawList.capture(canvas, position);
+    }
+
+    public void openFeedInstantly() {
+        openedInstantly();
+        openAnimationEnded = true;
+    }
+
+    public void scrollFeedToPost(MessageObject messageObject) {
+        feedFocus(messageObject.getDialogId());
+        scrollToMessageId(messageObject.getId(), 0, true, 0, true, 0);
+    }
+
+    public void scrollFeedToEnd() {
+        onPageDownClicked();
+    }
+
+    public boolean isFeed() {
+        return feedFolderId != 0;
+    }
+
+    /** Switches the screen to another channel of the feed. Returns the previous one, to switch back. */
+    private long feedFocus(long did) {
+        final long previous = dialog_id;
+        if (did == previous) {
+            return previous;
+        }
+        final FeedPeer peer = feedPeers.get(did);
+        if (peer == null) {
+            return previous;
+        }
+        final FeedPeer old = feedPeers.get(previous);
+        if (old != null) {
+            old.chatInfo = chatInfo;
+            old.messagesDict = messagesDict[0];
+            old.repliesMessagesDict = repliesMessagesDict;
+            old.replyMessageOwners = replyMessageOwners;
+            old.maxMessageId = maxMessageId[0];
+            old.minMessageId = minMessageId[0];
+            old.maxDate = maxDate[0];
+            old.minDate = minDate[0];
+        }
+        dialog_id = did;
+        dialog_id_Long = did;
+        final TLRPC.Chat chat = getMessagesController().getChat(-did);
+        currentChat = chat != null ? chat : peer.chat;
+        chatInfo = peer.chatInfo;
+        messagesDict[0] = peer.messagesDict;
+        repliesMessagesDict = peer.repliesMessagesDict;
+        replyMessageOwners = peer.replyMessageOwners;
+        maxMessageId[0] = peer.maxMessageId;
+        minMessageId[0] = peer.minMessageId;
+        maxDate[0] = peer.maxDate;
+        minDate[0] = peer.minDate;
+        return previous;
+    }
+
+    private long feedFocus(MessageObject message) {
+        return message == null || message.getId() == 0 ? dialog_id : feedFocus(message.getDialogId());
+    }
+
+    /** Switches the screen to the channel of the selected posts. False if they are from several channels. */
+    private boolean feedFocusSelection() {
+        if (!isFeed()) {
+            return true;
+        }
+        long did = 0;
+        for (int i = 0; i < selectedMessagesIds[0].size(); i++) {
+            final long messageDialogId = selectedMessagesIds[0].valueAt(i).getDialogId();
+            if (did != 0 && did != messageDialogId) {
+                return false;
+            }
+            did = messageDialogId;
+        }
+        feedFocus(did);
+        return true;
+    }
+
+    private boolean isMessageSelected(int index, MessageObject message) {
+        final MessageObject selected = selectedMessagesIds[index].get(message.getId());
+        return selected != null && (!isFeed() || isSameMessage(selected, message));
+    }
+
+    private boolean isMessageHighlighted(MessageObject message) {
+        return highlightMessageId != Integer.MAX_VALUE && message != null && message.getId() == highlightMessageId && (!isFeed() || message.getDialogId() == feedHighlightDialogId);
+    }
+
+    private void clearFeedPeers() {
+        for (int i = 0; i < feedPeers.size(); i++) {
+            final FeedPeer peer = feedPeers.valueAt(i);
+            if (peer.dialogId == dialog_id) {
+                continue;
+            }
+            peer.messagesDict.clear();
+            peer.maxMessageId = Integer.MAX_VALUE;
+            peer.minMessageId = Integer.MIN_VALUE;
+            peer.maxDate = Integer.MIN_VALUE;
+            peer.minDate = 0;
+        }
+    }
+
+    /** Messages of this screen's chat are 0, of the group it was migrated from 1. */
+    private int getDialogIndex(long did) {
+        return did == dialog_id || isFeed() ? 0 : 1;
+    }
+
+    private static boolean isSameMessage(MessageObject a, MessageObject b) {
+        return a != null && b != null && a.getId() == b.getId() && a.getDialogId() == b.getDialogId();
+    }
+
+    private boolean onFeedCreate() {
+        for (long did : FeedController.getInstance(currentAccount).getChannels(feedFolderId)) {
+            final TLRPC.Chat chat = getMessagesController().getChat(-did);
+            if (chat == null) {
+                continue;
+            }
+            final FeedPeer peer = new FeedPeer(did, chat);
+            peer.chatInfo = getMessagesController().getChatFull(chat.id);
+            feedPeers.put(did, peer);
+            if (peer.chatInfo == null) {
+                getMessagesStorage().loadChatInfo(chat.id, true, null, true, false, 0);
+            }
+            if (!getMessagesController().isChannelAdminsLoaded(chat.id)) {
+                getMessagesController().loadChannelAdmins(chat.id, true);
+            }
+        }
+        if (feedPeers.indexOfKey(dialog_id) < 0) {
+            return false;
+        }
+        createFeedLoader();
+        return true;
+    }
+
+    private void createFeedLoader() {
+        if (feedLoader != null) {
+            feedLoader.destroy();
+        }
+        final ArrayList<Long> channels = new ArrayList<>();
+        for (int i = 0; i < feedPeers.size(); i++) {
+            channels.add(feedPeers.keyAt(i));
+        }
+        feedLoader = new FeedLoader(currentAccount, channels, this::onFeedLoaded);
+    }
+
+    private void feedFirstLoad() {
+        startLoadFromMessageId = 0;
+        startLoadFromMessageOffset = Integer.MAX_VALUE;
+        feedUnreadPending = false;
+        waitingForLoad.add(lastLoadIndex);
+        final FeedController.Position position = FeedController.getInstance(currentAccount).getPosition(feedFolderId);
+        if (position != null && feedPeers.indexOfKey(position.dialogId) >= 0) {
+            wasManualScroll = true;
+            startLoadFromMessageId = position.messageId;
+            startLoadFromMessageOffset = position.offset;
+            feedUnreadPending = true;
+            feedLoader.loadAround(position.dialogId, position.messageId, initialMessagesSize, lastLoadIndex++);
+        } else {
+            feedLoader.loadFirstUnread(initialMessagesSize, lastLoadIndex++);
+        }
+    }
+
+    private void feedReload() {
+        clearChatData(true);
+        createFeedLoader();
+        feedFirstLoad();
+    }
+
+    /** Passes a page of the feed on in the form in which a channel's own history is loaded. */
+    private void onFeedLoaded(int type, int index, ArrayList<MessageObject> loaded, MessageObject anchor, boolean olderEnded, boolean newerEnded) {
+        if (waitingForLoad.indexOf(index) < 0) {
+            return;
+        }
+        feedOlderEnded = olderEnded;
+        feedNewerEnded = newerEnded;
+        feedTargetObject = null;
+        feedUnreadObject = null;
+        int count = loaded.size();
+        int firstUnreadId = 0;
+        final int loadType;
+        if (type == FeedLoader.LOAD_OLDER) {
+            loadType = 0;
+            if (olderEnded) {
+                count++;
+            }
+        } else if (type == FeedLoader.LOAD_NEWER) {
+            loadType = 1;
+            if (newerEnded) {
+                count++;
+            }
+        } else if (postponedScrollToLastMessageQueryIndex > 0 && index == postponedScrollToLastMessageQueryIndex) {
+            if (feedJumpToDate && anchor != null) {
+                postponedScrollMessageId = startLoadFromMessageId = anchor.getId();
+            } else if (anchor == null && !showScrollToMessageError) {
+                postponedScrollMessageId = startLoadFromMessageId = 0;
+            }
+            feedJumpToDate = false;
+            feedTargetObject = anchor;
+            loadType = postponedScrollMessageId != 0 ? 3 : 0;
+            if (anchor != null) {
+                feedFocus(anchor);
+            }
+        } else if (anchor != null) {
+            feedTargetObject = anchor;
+            if (startLoadFromMessageId != 0) {
+                loadType = 3;
+                startLoadFromMessageId = anchor.getId();
+            } else {
+                loadType = 2;
+                firstUnreadId = anchor.getId();
+            }
+        } else {
+            loadType = 2;
+            startLoadFromMessageId = 0;
+            startLoadFromMessageOffset = Integer.MAX_VALUE;
+        }
+        if (feedUnreadPending && loadType != 0) {
+            for (int i = loaded.size() - 1; i >= 0; i--) {
+                final MessageObject message = loaded.get(i);
+                if (!message.isOut() && message.getId() > FeedController.getInstance(currentAccount).getReadBoundary(message.getDialogId())) {
+                    feedUnreadObject = message;
+                    break;
+                }
+            }
+            if (feedUnreadObject != null || newerEnded) {
+                feedUnreadPending = false;
+            }
+        }
+        final int unreadCount = FeedController.getInstance(currentAccount).getFolderUnreadCount(feedFolderId);
+        didReceivedNotification(NotificationCenter.messagesDidLoad, currentAccount, dialog_id, count, loaded, false, firstUnreadId, 0, unreadCount, 0, loadType, olderEnded, classGuid, index, 0, 0, chatMode);
     }
 
     private void fillInviterId(boolean load) {
@@ -3445,7 +3770,16 @@ public class ChatActivity extends BaseFragment implements
             chatInviteRunnable = null;
         }
         getNotificationCenter().removePostponeNotificationsCallback(postponeNotificationsWhileLoadingCallback);
-        getMessagesController().setLastCreatedDialogId(dialog_id, chatMode == MODE_SCHEDULED, false);
+        if (isFeed()) {
+            for (int i = 0; i < feedPeers.size(); i++) {
+                getMessagesController().setLastCreatedDialogId(feedPeers.keyAt(i), false, false);
+            }
+            if (feedLoader != null) {
+                feedLoader.destroy();
+            }
+        } else {
+            getMessagesController().setLastCreatedDialogId(dialog_id, chatMode == MODE_SCHEDULED, false);
+        }
         if (retainedReadDialog) {
             retainedReadDialog = false;
             getMessagesController().releaseReadDialog(dialog_id);
@@ -3458,7 +3792,7 @@ public class ChatActivity extends BaseFragment implements
 
         getNotificationCenter().removeObserver(this, NotificationCenter.closeChats);
 
-        if (chatMode == 0 && AndroidUtilities.isTablet()) {
+        if (chatMode == 0 && AndroidUtilities.isTablet() && !isFeed()) {
             getNotificationCenter().postNotificationName(NotificationCenter.openedChatChanged, dialog_id, getTopicId(), true);
         }
         if (currentUser != null) {
@@ -4302,7 +4636,9 @@ public class ChatActivity extends BaseFragment implements
         }
         actionBar.setOnActionModeFactorChangeListener(() -> {
             checkUi_avatarContainerVisibility();
+            checkUi_feedActionMode();
         });
+        checkUi_feedActionMode();
 
         ActionBarMenu menu = actionBar.createMenu();
 
@@ -4885,6 +5221,13 @@ public class ChatActivity extends BaseFragment implements
 
             @Override
             public boolean onInterceptTouchEvent(MotionEvent e) {
+                if (isFeed() && e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                    // from here on the screen works with the channel of the touched post
+                    final View child = findChildViewUnder(e.getX(), e.getY());
+                    if (child instanceof ChatMessageCell) {
+                        feedFocus(((ChatMessageCell) child).getMessageObject());
+                    }
+                }
                 textSelectionHelper.checkSelectionCancel(e);
                 if (isFastScrollAnimationRunning()) {
                     return false;
@@ -5240,7 +5583,7 @@ public class ChatActivity extends BaseFragment implements
                             bottomChannelButtonsLayout != null && bottomChannelButtonsLayout.getVisibility() == View.VISIBLE && !(bottomOverlayChatWaitsReply && allowReplyOnOpenTopic || message.wasJustSent) ||
                             currentChat != null && (
                                 ChatObject.isNotInChat(currentChat) && !isThreadChat() ||
-                                ChatObject.isChannel(currentChat) && !ChatObject.canPost(currentChat) && !currentChat.megagroup ||
+                                ChatObject.isChannel(currentChat) && (!ChatObject.canPost(currentChat) || isFeed()) && !currentChat.megagroup ||
                                 !ChatObject.canSendMessages(currentChat)
                             )
                         ) {
@@ -6114,7 +6457,7 @@ public class ChatActivity extends BaseFragment implements
                         boolean selected = true;
                         for (int a = 0, N = group.messages.size(); a < N; a++) {
                             MessageObject object = group.messages.get(a);
-                            int index = object.getDialogId() == dialog_id ? 0 : 1;
+                            int index = getDialogIndex(object.getDialogId());
                             if (selectedMessagesIds[index].indexOfKey(object.getId()) < 0) {
                                 selected = false;
                                 break;
@@ -6854,7 +7197,7 @@ public class ChatActivity extends BaseFragment implements
                     scrolled = super.scrollVerticallyBy(dy, recycler, state);
                 }
                 final boolean allowPullingDownScroll = !isInPollAddOptionMode() && !hasSelectedMessages();
-                if (allowPullingDownScroll && dy > 0 && scrolled == 0 && (ChatObject.isChannel(currentChat) && !currentChat.megagroup || isTopic && !UserObject.isBotForum(currentUser)) && chatMode != MODE_SAVED && chatMode != MODE_WELCOME_MESSAGES && chatMode != MODE_SCHEDULED && chatListView.getScrollState() == RecyclerView.SCROLL_STATE_DRAGGING && !chatListView.isFastScrollAnimationRunning() && !chatListView.isMultiselect() && !isReport()) {
+                if (allowPullingDownScroll && !isFeed() && dy > 0 && scrolled == 0 && (ChatObject.isChannel(currentChat) && !currentChat.megagroup || isTopic && !UserObject.isBotForum(currentUser)) && chatMode != MODE_SAVED && chatMode != MODE_WELCOME_MESSAGES && chatMode != MODE_SCHEDULED && chatListView.getScrollState() == RecyclerView.SCROLL_STATE_DRAGGING && !chatListView.isFastScrollAnimationRunning() && !chatListView.isMultiselect() && !isReport()) {
                     if (pullingDownOffset == 0 && pullingDownDrawable != null) {
                         if (nextChannels != null && !nextChannels.isEmpty()) {
                             pullingDownDrawable.updateDialog(nextChannels.get(0));
@@ -8237,7 +8580,7 @@ public class ChatActivity extends BaseFragment implements
             chatActivityEnterView.setFieldText(textToSet);
             textToSet = null;
         }
-        if (inPreviewMode || isInsideContainer) {
+        if (inPreviewMode || isInsideContainer || isFeed()) {
             chatActivityEnterView.setVisibility(View.INVISIBLE);
         }
         if (!ChatObject.isChannel(currentChat) || currentChat.megagroup) {
@@ -8884,7 +9227,7 @@ public class ChatActivity extends BaseFragment implements
 
         flagSecure = new FlagSecureReason(getParentActivity().getWindow(), () ->
             currentEncryptedChat != null ||
-            isPeerNoForwards()
+            (isFeed() ? feedNoForwardsVisible : isPeerNoForwards())
         );
 
         if (oldMessage != null) {
@@ -11325,6 +11668,7 @@ public class ChatActivity extends BaseFragment implements
         if (createUnreadMessageAfterId != 0) {
             scrollToMessageId(createUnreadMessageAfterId, 0, false, returnToLoadIndex, true, 0, null, inCaseLoading);
         } else if (returnToMessageId > 0) {
+            feedFocus(feedReturnDialogId);
             scrollToMessageId(returnToMessageId, 0, true, returnToLoadIndex, true, 0, null, inCaseLoading);
         } else {
             scrollToLastMessage(true, !forceScrollToMessageBottom, inCaseLoading);
@@ -11962,7 +12306,7 @@ public class ChatActivity extends BaseFragment implements
     private Animator infoTopViewAnimator;
 
     private void updateInfoTopView(boolean animated) {
-        if (contentView == null) {
+        if (contentView == null || isFeed()) {
             return;
         }
         SharedPreferences preferences = MessagesController.getNotificationsSettings(currentAccount);
@@ -12635,7 +12979,7 @@ public class ChatActivity extends BaseFragment implements
         if (!invalidateChatListViewTopPadding || chatListView == null || (fixedKeyboardHeight > 0 && searchExpandProgress == 0)) {
             return;
         }
-        float pinnedViewH = Math.max(getTopPanelHeightWithPadding(dp(7)), newsReservePinned ? dp(48 + 7) : 0)
+        float pinnedViewH = Math.max(getTopPanelHeightWithPadding(dp(7)), newsReservePinned ? dp(48 + 7) : 0) + feedTabsHeight
             + (actionBarSearchTags != null ? dp((28 + 7) * actionBarSearchTags.shownT) : 0)
             + (dp(36 + 7) * getHashtagTabsShownT());
 
@@ -12894,6 +13238,7 @@ public class ChatActivity extends BaseFragment implements
     }
 
     private void share() {
+        feedFocusSelection();
         MessageObject msg = null;
         for (int a = 1; a >= 0; a--) {
             if (msg == null && selectedMessagesIds[a].size() != 0) {
@@ -13145,6 +13490,7 @@ public class ChatActivity extends BaseFragment implements
             for (int a = messages.size() - 1; a >= 0; a--) {
                 MessageObject message = messages.get(a);
                 if (message.messageOwner.date >= date && message.getId() != 0) {
+                    feedFocus(message);
                     scrollToMessageId(message.getId(), 0, false, message.getDialogId() == mergeDialogId ? 1 : 0, true, 0);
                     break;
                 }
@@ -13180,7 +13526,12 @@ public class ChatActivity extends BaseFragment implements
             waitingForLoad.add(lastLoadIndex);
             postponedScrollMessageId = 0;
             postponedScrollIsCanceled = false;
-            getMessagesController().loadMessages(dialog_id, mergeDialogId, false, 30, 0, date, true, 0, classGuid, 4, 0, chatMode, threadMessageId, replyMaxReadId, lastLoadIndex++, isTopic);
+            if (isFeed()) {
+                feedJumpToDate = true;
+                feedLoader.loadAtDate(date, 30, lastLoadIndex++);
+            } else {
+                getMessagesController().loadMessages(dialog_id, mergeDialogId, false, 30, 0, date, true, 0, classGuid, 4, 0, chatMode, threadMessageId, replyMaxReadId, lastLoadIndex++, isTopic);
+            }
             floatingDateView.setAlpha(0.0f);
             floatingDateView.setTag(null);
             floatingTopicViewAlpha = 0.0f;
@@ -13458,6 +13809,15 @@ public class ChatActivity extends BaseFragment implements
     }
 
     public void doOnIdle(Runnable runnable) {
+        if (isFeed()) {
+            final long did = dialog_id;
+            NotificationCenter.getInstance(currentAccount).doOnIdle(() -> {
+                final long focusedDialogId = feedFocus(did);
+                runnable.run();
+                feedFocus(focusedDialogId);
+            });
+            return;
+        }
         NotificationCenter.getInstance(currentAccount).doOnIdle(runnable);
     }
 
@@ -14601,6 +14961,22 @@ public class ChatActivity extends BaseFragment implements
                 }
             }
 
+            return;
+        }
+
+        if (isFeed()) {
+            AndroidUtilities.runOnUIThread(() -> {
+                if (totalItemCount - firstVisibleItemFinal - visibleItemCountFinal <= checkLoadCount && !loading && !endReached[0]) {
+                    loading = true;
+                    waitingForLoad.add(lastLoadIndex);
+                    feedLoader.loadOlder(50, lastLoadIndex++);
+                }
+                if (visibleItemCountFinal > 0 && !loadingForward && firstVisibleItemFinal <= 10 && !forwardEndReached[0]) {
+                    loadingForward = true;
+                    waitingForLoad.add(lastLoadIndex);
+                    feedLoader.loadNewer(50, lastLoadIndex++);
+                }
+            });
             return;
         }
 
@@ -16541,6 +16917,7 @@ public class ChatActivity extends BaseFragment implements
             cacheEndReached[a] = false;
             forwardEndReached[a] = true;
         }
+        clearFeedPeers();
         if (full) {
             first = true;
             firstLoading = true;
@@ -16644,6 +17021,11 @@ public class ChatActivity extends BaseFragment implements
             waitingForLoad.clear();
 
             waitingForLoad.add(lastLoadIndex);
+            if (isFeed()) {
+                feedUnreadPending = false;
+                feedLoader.loadEnd(30, lastLoadIndex++);
+                return;
+            }
             AndroidUtilities.runOnUIThread(() -> {
                 getMessagesController().loadMessages(dialog_id, mergeDialogId, false, 30, 0, 0, true, 0, classGuid, 0, 0, chatMode, threadMessageId, replyMaxReadId, lastLoadIndex++, isTopic);
             }, SCROLL_DEBUG_DELAY ? 7500 : 0);
@@ -16848,8 +17230,17 @@ public class ChatActivity extends BaseFragment implements
 
         boolean checkPremiumFloodWait = !UserConfig.getInstance(currentAccount).isPremium();
 
+        final long focusedDialogId = dialog_id;
+        for (int a = 0; a < feedPeers.size(); a++) {
+            feedPeers.valueAt(a).visibleMaxId = 0;
+            feedPeers.valueAt(a).visibleMaxDate = 0;
+        }
         for (int a = 0; a < count; a++) {
             View view = chatListView.getChildAt(a);
+            if (isFeed()) {
+                feedFocus(view instanceof ChatMessageCell ? ((ChatMessageCell) view).getMessageObject() : view instanceof ChatActionCell ? ((ChatActionCell) view).getMessageObject() : null);
+                currentReadMaxId = FeedController.getInstance(currentAccount).getReadBoundary(dialog_id);
+            }
             MessageObject messageObject = null;
             int adapterPosition = chatListView.getChildAdapterPosition(view);
             if (adapterPosition >= 0) {
@@ -17129,6 +17520,16 @@ public class ChatActivity extends BaseFragment implements
                         }
                         maxUnreadDate = Math.max(maxUnreadDate, messageObject.messageOwner.date);
                     }
+                    if (isFeed()) {
+                        final FeedPeer peer = feedPeers.get(dialog_id);
+                        if (peer != null && maxPositiveUnreadId != Integer.MIN_VALUE) {
+                            peer.visibleMaxId = Math.max(peer.visibleMaxId, maxPositiveUnreadId);
+                            peer.visibleMaxDate = Math.max(peer.visibleMaxDate, maxUnreadDate);
+                        }
+                        maxPositiveUnreadId = Integer.MIN_VALUE;
+                        maxNegativeUnreadId = Integer.MAX_VALUE;
+                        maxUnreadDate = Integer.MIN_VALUE;
+                    }
                 }
                 if (messageObject.type == MessageObject.TYPE_POLL && messageObject.getId() > 0) {
                     pollsToCheck.add(messageObject);
@@ -17183,6 +17584,7 @@ public class ChatActivity extends BaseFragment implements
                 }
             }
         }
+        feedFocus(focusedDialogId);
         currentPinnedMessageId = 0;
         if (!pinnedMessageIds.isEmpty() || (isTopic && maxPinnedMessageId != 0)) {
             if (maxVisibleId == Integer.MIN_VALUE) {
@@ -17218,7 +17620,19 @@ public class ChatActivity extends BaseFragment implements
                 loadingPinnedMessagesList = true;
             }
         }
-        getMessagesController().addToPollsQueue(dialog_id, pollsToCheck);
+        if (isFeed()) {
+            for (int a = 0; a < feedPeers.size(); a++) {
+                final ArrayList<MessageObject> polls = new ArrayList<>();
+                for (int b = 0; b < pollsToCheck.size(); b++) {
+                    if (pollsToCheck.get(b).getDialogId() == feedPeers.keyAt(a)) {
+                        polls.add(pollsToCheck.get(b));
+                    }
+                }
+                getMessagesController().addToPollsQueue(feedPeers.keyAt(a), polls);
+            }
+        } else {
+            getMessagesController().addToPollsQueue(dialog_id, pollsToCheck);
+        }
         chatMessagesMetadataController.checkMessages(chatAdapter, maxAdapterPosition, minAdapterPosition, currentTime);
         if (videoPlayerContainer != null) {
             if (!foundTextureViewMessage) {
@@ -17449,7 +17863,12 @@ public class ChatActivity extends BaseFragment implements
         }
         updateFloatingTopicView();
         invalidateChatListViewTopPadding();
-        if (!firstLoading && !paused && !inPreviewMode && (chatMode == 0 || chatMode == MODE_SUGGESTIONS) && !getMessagesController().ignoreSetOnline) {
+        if (isFeed()) {
+            updateFeedNoForwards();
+            if (!firstLoading && !paused && !getMessagesController().ignoreSetOnline) {
+                markFeedPostsAsRead(inLayout);
+            }
+        } else if (!firstLoading && !paused && !inPreviewMode && (chatMode == 0 || chatMode == MODE_SUGGESTIONS) && !getMessagesController().ignoreSetOnline) {
             int scheduledRead = 0;
             if ((maxPositiveUnreadId != Integer.MIN_VALUE || maxNegativeUnreadId != Integer.MAX_VALUE)) {
                 int counterDecrement = 0;
@@ -17518,6 +17937,71 @@ public class ChatActivity extends BaseFragment implements
         }
         if (progressView2 != null) {
             progressView2.invalidate();
+        }
+    }
+
+    /** Every channel is read up to its last post on the screen, as its own screen does it. */
+    /** The channels of the feed are all open while it is: their new posts come without notifications. */
+    private void setFeedVisible(boolean visible) {
+        final ArrayList<Long> opened = new ArrayList<>();
+        for (int i = 0; i < feedPeers.size(); i++) {
+            final long did = feedPeers.keyAt(i);
+            if (!visible) {
+                getMessagesController().markDialogAsReadNow(did, 0);
+            }
+            getMessagesController().setLastVisibleDialogId(did, false, visible);
+            if (visible) {
+                opened.add(did);
+            }
+        }
+        getNotificationsController().setOpenedInFeed(opened);
+    }
+
+    /** Screenshots are off while a post of a channel that restricts copying is on the screen. */
+    private void updateFeedNoForwards() {
+        boolean noForwards = false;
+        for (int i = 0; i < chatListView.getChildCount() && !noForwards; i++) {
+            final View child = chatListView.getChildAt(i);
+            if (child instanceof ChatMessageCell && ((ChatMessageCell) child).getMessageObject() != null) {
+                noForwards = getMessagesController().isPeerNoForwards(((ChatMessageCell) child).getMessageObject().getDialogId());
+            }
+        }
+        if (feedNoForwardsVisible != noForwards) {
+            feedNoForwardsVisible = noForwards;
+            flagSecure.invalidate();
+        }
+    }
+
+    private void markFeedPostsAsRead(boolean inLayout) {
+        for (int i = 0; i < feedPeers.size(); i++) {
+            final FeedPeer peer = feedPeers.valueAt(i);
+            final int maxId = peer.visibleMaxId;
+            if (maxId == 0) {
+                continue;
+            }
+            final SparseArray<MessageObject> dict = peer.dialogId == dialog_id ? messagesDict[0] : peer.messagesDict;
+            final int readBoundary = FeedController.getInstance(currentAccount).getReadBoundary(peer.dialogId);
+            int counterDecrement = 0;
+            for (int a = 0; a < dict.size(); a++) {
+                final int id = dict.keyAt(a);
+                final MessageObject messageObject = dict.valueAt(a);
+                if (id > 0 && id <= maxId && !messageObject.isOut() && messageObject.isUnread() || messageObject.messageOwner.from_scheduled && id > readBoundary && id <= maxId) {
+                    messageObject.setIsRead();
+                    counterDecrement++;
+                }
+            }
+            if (maxId <= readBoundary) {
+                continue;
+            }
+            newUnreadMessageCount = Math.max(0, newUnreadMessageCount - counterDecrement);
+            if (inLayout) {
+                AndroidUtilities.runOnUIThread(this::inlineUpdate1);
+            } else {
+                inlineUpdate1();
+            }
+            FeedController.getInstance(currentAccount).onPostsRead(peer.dialogId, maxId, peer.visibleMaxDate, counterDecrement);
+            feedLoader.onPostsRead(peer.dialogId);
+            firstUnreadSent = true;
         }
     }
 
@@ -17965,6 +18449,7 @@ public class ChatActivity extends BaseFragment implements
         dummyMessageCell.isSavedChat = chatMode == MODE_SAVED;
         dummyMessageCell.isSavedPreviewChat = chatMode == MODE_SAVED && isInsideContainer;
         dummyMessageCell.isBot = currentUser != null && currentUser.bot;
+        dummyMessageCell.isFeed = isFeed();
         dummyMessageCell.isMegagroup = ChatObject.isChannel(currentChat) && currentChat.megagroup;
         dummyMessageCell.isAllChats = isAllChats();
         dummyMessageCell.isSideMenued = isSideMenued();
@@ -18128,6 +18613,7 @@ public class ChatActivity extends BaseFragment implements
                 }
                 removeSelectedMessageHighlight();
                 if (select) {
+                    feedHighlightDialogId = dialog_id;
                     highlightMessageId = id;
                     highlightTaskId = taskId;
                     highlightPollOptionId = pollOptionId;
@@ -18195,6 +18681,11 @@ public class ChatActivity extends BaseFragment implements
             query = true;
         }
 
+        if (query && isFeed() && !FeedController.getInstance(currentAccount).isPostVisible(dialog_id, id)) {
+            openFeedPost(id, select);
+            return;
+        }
+
         if (query) {
             if (isThreadChat() && id == threadMessageId) {
                 scrollToThreadMessage = true;
@@ -18229,7 +18720,11 @@ public class ChatActivity extends BaseFragment implements
             fakePostponedScroll = false;
             postponedScrollMinMessageId = minMessageId[0];
             postponedScrollMessageId = id;
-            getMessagesController().loadMessages(loadIndex == 0 ? dialog_id : mergeDialogId, 0, false, ((isThreadChat() && !isTopic) || AndroidUtilities.isTablet()) ? 30 : 20, startLoadFromMessageId, 0, true, 0, classGuid, 3, 0, chatMode, threadMessageId, replyMaxReadId, lastLoadIndex++, isTopic);
+            if (isFeed()) {
+                feedLoader.loadAround(dialog_id, id, AndroidUtilities.isTablet() ? 30 : 20, lastLoadIndex++);
+            } else {
+                getMessagesController().loadMessages(loadIndex == 0 ? dialog_id : mergeDialogId, 0, false, ((isThreadChat() && !isTopic) || AndroidUtilities.isTablet()) ? 30 : 20, startLoadFromMessageId, 0, true, 0, classGuid, 3, 0, chatMode, threadMessageId, replyMaxReadId, lastLoadIndex++, isTopic);
+            }
         } else {
             View child = chatListView.getChildAt(0);
             if (child != null && child.getTop() <= 0) {
@@ -18239,7 +18734,22 @@ public class ChatActivity extends BaseFragment implements
         }
         returnToMessageId = fromMessageId;
         returnToLoadIndex = loadIndex;
+        feedReturnDialogId = dialog_id;
         needSelectFromMessageId = select;
+    }
+
+    /** A post that is not in the feed is shown in its channel. */
+    private void openFeedPost(int messageId, boolean select) {
+        final Bundle args = new Bundle();
+        args.putLong("chat_id", -dialog_id);
+        args.putInt("message_id", messageId);
+        if (getMessagesController().checkCanOpenChat(args, this)) {
+            final ChatActivity chatActivity = new ChatActivity(args);
+            if (!select) {
+                chatActivity.setHighlightMessageId(Integer.MAX_VALUE);
+            }
+            presentFragment(chatActivity);
+        }
     }
 
     private void showPinnedProgress(boolean show) {
@@ -19130,7 +19640,7 @@ public class ChatActivity extends BaseFragment implements
                             boolean selected = true;
                             for (int a = 0, N = scrimGroup.messages.size(); a < N; a++) {
                                 MessageObject object = scrimGroup.messages.get(a);
-                                int index = object.getDialogId() == dialog_id ? 0 : 1;
+                                int index = getDialogIndex(object.getDialogId());
                                 if (selectedMessagesIds[index].indexOfKey(object.getId()) < 0) {
                                     selected = false;
                                     break;
@@ -20325,7 +20835,11 @@ public class ChatActivity extends BaseFragment implements
             if (threadMessageObjects != null && threadMessageObjects.contains(messageObject) && !isThreadChat()) {
                 return;
             }
-            int index = messageObject.getDialogId() == dialog_id ? 0 : 1;
+            feedFocus(messageObject);
+            int index = getDialogIndex(messageObject.getDialogId());
+            if (isFeed() && selectedMessagesIds[index].get(messageObject.getId()) != null && !isSameMessage(selectedMessagesIds[index].get(messageObject.getId()), messageObject)) {
+                return; // another channel's post with the same id is selected
+            }
             if (outside && messageObject.getGroupId() != 0) {
                 boolean hasUnselected = false;
                 MessageObject.GroupedMessages groupedMessages = groupedMessagesMap.get(messageObject.getGroupId());
@@ -20500,7 +21014,7 @@ public class ChatActivity extends BaseFragment implements
                 }
 
                 if (deleteItem != null) {
-                    deleteItem.setVisibility(cantDeleteMessagesCount == 0 ? View.VISIBLE : View.GONE);
+                    deleteItem.setVisibility(cantDeleteMessagesCount == 0 && feedFocusSelection() ? View.VISIBLE : View.GONE);
                 }
                 hasUnfavedSelected = false;
                 for (int a = 0; a < 2; a++) {
@@ -20522,7 +21036,7 @@ public class ChatActivity extends BaseFragment implements
                 if (actionsButtonsLayout != null) {
                     boolean allowChatActions = true;
                     if (bottomChannelButtonsLayout != null && bottomChannelButtonsLayout.getVisibility() == View.VISIBLE && !bottomOverlayChatWaitsReply ||
-                            currentChat != null && (ChatObject.isNotInChat(currentChat) && !isThreadChat() || ChatObject.isChannel(currentChat) && !ChatObject.canPost(currentChat) && !currentChat.megagroup || !ChatObject.canSendMessages(currentChat))) {
+                            currentChat != null && (ChatObject.isNotInChat(currentChat) && !isThreadChat() || ChatObject.isChannel(currentChat) && (!ChatObject.canPost(currentChat) || isFeed()) && !currentChat.megagroup || !ChatObject.canSendMessages(currentChat))) {
                         allowChatActions = false;
                     }
 
@@ -21815,14 +22329,152 @@ public class ChatActivity extends BaseFragment implements
     public void didReceivedNotification(int id, int account, final Object... args) {
         if (id == NotificationCenter.messagesDidLoad) {
             didReceivedNotification_messagesDidLoad(id, account, args);
+        } else if (isFeed()) {
+            didReceivedFeedNotification(id, account, args);
         } else {
-            didReceivedNotification2(id, account, args);
-            didReceivedNotification3(id, account, args);
-            didReceivedNotification4(id, account, args);
-            didReceivedNotification5(id, account, args);
-            didReceivedNotification6(id, account, args);
-            didReceivedNotification7(id, account, args);
+            didReceivedNotificationOther(id, account, args);
         }
+    }
+
+    /** What happens in one of the feed's channels is handled by the same code as in that channel, switched to it. */
+    private void didReceivedFeedNotification(int id, int account, final Object... args) {
+        if (id == NotificationCenter.closeChats || id == NotificationCenter.closeChatActivity || id == NotificationCenter.dialogDeleted ||
+                id == NotificationCenter.newDraftReceived || id == NotificationCenter.botKeyboardDidLoad || id == NotificationCenter.didLoadPinnedMessages ||
+                id == NotificationCenter.pinnedInfoDidLoad || id == NotificationCenter.didLoadSponsoredMessages || id == NotificationCenter.scheduledMessagesUpdated ||
+                id == NotificationCenter.peerSettingsDidLoad || id == NotificationCenter.groupCallUpdated || id == NotificationCenter.chatInfoCantLoad ||
+                id == NotificationCenter.didLoadChatInviter || id == NotificationCenter.didLoadSendAsPeers || id == NotificationCenter.updateMentionsCount ||
+                id == NotificationCenter.dialogsUnreadReactionsCounterChanged || id == NotificationCenter.dialogsUnreadPollVotesCounterChanged ||
+                id == NotificationCenter.joinedGroup || id == NotificationCenter.chatOnlineCountDidLoad || id == NotificationCenter.onReceivedChannelDifference ||
+                id == NotificationCenter.messagesRead) {
+            // about the screen of one chat; posts read outside the feed come with feedPostsHidden
+            return;
+        }
+        final long focusedDialogId = dialog_id;
+        if (id == NotificationCenter.didReceiveNewMessages) {
+            final long did = (Long) args[0];
+            if ((Boolean) args[2] || (Integer) args[3] != MODE_DEFAULT) {
+                return;
+            }
+            if (feedPeers.indexOfKey(did) >= 0) {
+                final ArrayList<MessageObject> received = (ArrayList<MessageObject>) args[1];
+                if (forwardEndReached[0]) {
+                    feedLoader.onNewPosts(did, received);
+                }
+                final ArrayList<MessageObject> posts = new ArrayList<>();
+                for (int i = 0; i < received.size(); i++) {
+                    if (feedLoader.isPost(received.get(i))) {
+                        posts.add(received.get(i));
+                    }
+                }
+                if (!posts.isEmpty()) {
+                    feedFocus(did);
+                    didReceivedNotificationOther(id, account, did, posts, args[2], args[3]);
+                }
+            } else {
+                for (int i = 0; i < feedPeers.size(); i++) {
+                    feedFocus(feedPeers.keyAt(i));
+                    if (chatInfo != null && did == -chatInfo.linked_chat_id) {
+                        didReceivedNotificationOther(id, account, args);
+                    }
+                }
+            }
+        } else if (id == NotificationCenter.messageReceivedByServer) {
+            final long did = (Long) args[3];
+            if ((Boolean) args[6] || feedPeers.indexOfKey(did) < 0 || !(args[2] instanceof TLRPC.Message)) {
+                return;
+            }
+            final MessageObject post = new MessageObject(currentAccount, (TLRPC.Message) args[2], true, true);
+            if (feedLoader.isPost(post)) {
+                final ArrayList<MessageObject> posts = new ArrayList<>();
+                posts.add(post);
+                if (forwardEndReached[0]) {
+                    feedLoader.onNewPosts(did, posts);
+                }
+                feedFocus(did);
+                processNewMessages(posts);
+            }
+        } else if (id == NotificationCenter.feedPostsHidden) {
+            final long did = (Long) args[0];
+            if (feedPeers.indexOfKey(did) >= 0) {
+                feedFocus(did);
+                removeFeedPosts((Integer) args[1], (Integer) args[2]);
+            }
+        } else if (id == NotificationCenter.historyCleared) {
+            final long did = (Long) args[0];
+            if (feedPeers.indexOfKey(did) >= 0) {
+                feedFocus(did);
+                removeFeedPosts(0, (Integer) args[1]);
+            }
+        } else if (id == NotificationCenter.removeAllMessagesFromDialog) {
+            if (feedPeers.indexOfKey((Long) args[0]) >= 0) {
+                feedReload();
+            }
+        } else if (id == NotificationCenter.chatInfoDidLoad) {
+            final TLRPC.ChatFull info = (TLRPC.ChatFull) args[0];
+            final FeedPeer peer = info != null ? feedPeers.get(-info.id) : null;
+            if (peer != null) {
+                peer.chatInfo = info;
+                if (peer.dialogId == dialog_id) {
+                    chatInfo = info;
+                }
+                updateVisibleRows();
+            }
+        } else if (id == NotificationCenter.messagesDeleted) {
+            if (feedPeers.indexOfKey(-(Long) args[1]) >= 0) {
+                feedFocus(-(Long) args[1]);
+                didReceivedNotificationOther(id, account, args);
+            }
+        } else if (id == NotificationCenter.updateMessageMedia) {
+            final long did = MessageObject.getDialogId((TLRPC.Message) args[0]);
+            if (feedPeers.indexOfKey(did) >= 0) {
+                feedFocus(did);
+                didReceivedNotificationOther(id, account, args);
+            }
+        } else if (id == NotificationCenter.didReceivedWebpages || id == NotificationCenter.didUpdateMessagesViews) {
+            for (int i = 0; i < feedPeers.size(); i++) {
+                feedFocus(feedPeers.keyAt(i));
+                didReceivedNotificationOther(id, account, args);
+            }
+        } else {
+            if (args.length > 0 && args[0] instanceof Long) {
+                final long did = (Long) args[0];
+                feedFocus(feedPeers.indexOfKey(did) >= 0 ? did : -did);
+            } else if (args.length > 0 && args[0] instanceof MessageObject) {
+                feedFocus((MessageObject) args[0]);
+            }
+            didReceivedNotificationOther(id, account, args);
+        }
+        feedFocus(focusedDialogId);
+    }
+
+    /** Takes the current channel's posts with ids after fromId and up to toId off the feed. */
+    private void removeFeedPosts(int fromId, int toId) {
+        final ArrayList<Integer> ids = new ArrayList<>();
+        int unread = 0;
+        for (int i = 0; i < messagesDict[0].size(); i++) {
+            final int id = messagesDict[0].keyAt(i);
+            if (id > fromId && id <= toId) {
+                ids.add(id);
+                if (messagesDict[0].valueAt(i).isUnread() && !messagesDict[0].valueAt(i).isOut()) {
+                    unread++;
+                }
+            }
+        }
+        if (ids.isEmpty()) {
+            return;
+        }
+        newUnreadMessageCount = Math.max(0, newUnreadMessageCount - unread);
+        inlineUpdate1();
+        processDeletedMessages(ids, -dialog_id, false, false);
+    }
+
+    private void didReceivedNotificationOther(int id, int account, final Object... args) {
+        didReceivedNotification2(id, account, args);
+        didReceivedNotification3(id, account, args);
+        didReceivedNotification4(id, account, args);
+        didReceivedNotification5(id, account, args);
+        didReceivedNotification6(id, account, args);
+        didReceivedNotification7(id, account, args);
     }
 
     private void didReceivedNotification_messagesDidLoad(int id, int account, final Object... args) {
@@ -21900,6 +22552,7 @@ public class ChatActivity extends BaseFragment implements
                 forwardEndReached[a] = true;
             }
             clearOnLoadButIsNewTopic = false;
+            clearFeedPeers();
             hideForwardEndReached = false;
             hideActionMode();
             updatePinnedMessageView(true);
@@ -22007,7 +22660,7 @@ public class ChatActivity extends BaseFragment implements
 
         loadsCount++;
         long did = (Long) args[0];
-        int loadIndex = did == dialog_id ? 0 : 1;
+        int loadIndex = getDialogIndex(did);
         int count = (Integer) args[1];
         int fnid = (Integer) args[4];
         int last_unread_date = (Integer) args[7];
@@ -22164,9 +22817,18 @@ public class ChatActivity extends BaseFragment implements
             endReached[0] = cacheEndReached[0] = true;
             forwardEndReached[0] = forwardEndReached[0] = true;
         }
-        if ((!isThreadChat() || isTopic) && ChatObject.isChannel(currentChat) && !getMessagesController().dialogs_dict.containsKey(dialog_id) && load_type == 2 && loadIndex == 0) {
+        if (!isFeed() && (!isThreadChat() || isTopic) && ChatObject.isChannel(currentChat) && !getMessagesController().dialogs_dict.containsKey(dialog_id) && load_type == 2 && loadIndex == 0) {
             forwardEndReached[0] = false;
             hideForwardEndReached = true;
+        }
+        if (isFeed()) {
+            if (load_type != 1) {
+                endReached[0] = cacheEndReached[0] = feedOlderEnded;
+            }
+            if (load_type == 2 || load_type == 3 || postponedScroll) {
+                forwardEndReached[0] = feedNewerEnded;
+                hideForwardEndReached = false;
+            }
         }
 
         if (loadsCount == 1 && messArr.size() > 20) {
@@ -22214,6 +22876,7 @@ public class ChatActivity extends BaseFragment implements
                     maxDate[a] = Integer.MIN_VALUE;
                     minDate[a] = 0;
                 }
+                clearFeedPeers();
             }
             firstLoading = false;
         }
@@ -22318,7 +22981,19 @@ public class ChatActivity extends BaseFragment implements
         if (load_type == 1) {
             Collections.reverse(messArr);
         }
-        if (currentEncryptedChat == null && chatMode != MODE_QUICK_REPLIES) {
+        if (isFeed()) {
+            final LongSparseArray<ArrayList<MessageObject>> byDialog = new LongSparseArray<>();
+            for (int a = 0; a < messArr.size(); a++) {
+                ArrayList<MessageObject> dialogMessages = byDialog.get(messArr.get(a).getDialogId());
+                if (dialogMessages == null) {
+                    byDialog.put(messArr.get(a).getDialogId(), dialogMessages = new ArrayList<>());
+                }
+                dialogMessages.add(messArr.get(a));
+            }
+            for (int a = 0; a < byDialog.size(); a++) {
+                getMediaDataController().loadReplyMessagesForMessages(byDialog.valueAt(a), byDialog.keyAt(a), chatMode, 0, null, classGuid, null);
+            }
+        } else if (currentEncryptedChat == null && chatMode != MODE_QUICK_REPLIES) {
             getMediaDataController().loadReplyMessagesForMessages(messArr, dialog_id, chatMode, 0, null, classGuid, null);
         }
         int approximateHeightSum = 0;
@@ -22344,8 +23019,12 @@ public class ChatActivity extends BaseFragment implements
                 dropPhotoAction = action;
             }
         }
+        final long focusedDialogId = dialog_id;
         for (int a = 0; a < messArr.size(); a++) {
             MessageObject obj = messArr.get(a);
+            if (isFeed()) {
+                feedFocus(obj);
+            }
             if (obj.replyMessageObject != null) {
                 repliesMessagesDict.put(obj.replyMessageObject.getId(), obj.replyMessageObject);
                 addReplyMessageOwner(obj, 0);
@@ -22408,7 +23087,7 @@ public class ChatActivity extends BaseFragment implements
                 obj.audioProgressSec = player.audioProgressSec;
                 obj.audioPlayerDuration = player.audioPlayerDuration;
             }
-            if (loadIndex == 0 && ChatObject.isChannel(currentChat) && messageId == 1) {
+            if (loadIndex == 0 && ChatObject.isChannel(currentChat) && messageId == 1 && !isFeed()) {
                 endReached[loadIndex] = true;
                 cacheEndReached[loadIndex] = true;
             }
@@ -22428,7 +23107,7 @@ public class ChatActivity extends BaseFragment implements
                 }
             }
 
-            if (!chatWasReset && messageId != 0 && messageId == last_message_id) {
+            if (!chatWasReset && messageId != 0 && messageId == last_message_id && !isFeed()) {
                 forwardEndReached[loadIndex] = true;
             }
 
@@ -22655,7 +23334,7 @@ public class ChatActivity extends BaseFragment implements
                     prevObj = null;
                 }
             }
-            if (load_type == 2 && messageId != 0 && messageId == first_unread_id && chatMode != MODE_SAVED && !isQuickRepliesOrWelcomeMessagesMode()) {
+            if (load_type == 2 && messageId != 0 && messageId == first_unread_id && (!isFeed() || isSameMessage(obj, feedTargetObject)) && chatMode != MODE_SAVED && !isQuickRepliesOrWelcomeMessagesMode()) {
                 if ((approximateHeightSum > AndroidUtilities.displaySize.y / 2 || isThreadChat()) || !forwardEndReached[0]) {
                     if (!isThreadChat() || threadMaxInboxReadId != 0) {
                         TLRPC.Message dateMsg = new TLRPC.TL_message();
@@ -22675,11 +23354,12 @@ public class ChatActivity extends BaseFragment implements
                     scrolledToUnread = true;
                     newRowsCount++;
                 }
-            } else if ((load_type == 3 || load_type == 4) && (startLoadFromMessageId < 0 && messageId == startLoadFromMessageId || startLoadFromMessageId > 0 && messageId > 0 && messageId <= startLoadFromMessageId) && !fakePostponedScroll) {
+            } else if ((load_type == 3 || load_type == 4) && (startLoadFromMessageId < 0 && messageId == startLoadFromMessageId || startLoadFromMessageId > 0 && messageId > 0 && messageId <= startLoadFromMessageId) && !fakePostponedScroll && (!isFeed() || isSameMessage(obj, feedTargetObject))) {
                 final Integer taskId = highlightTaskId;
                 final byte[] pollOptionId = highlightPollOptionId;
                 removeSelectedMessageHighlight();
                 if (needSelectFromMessageId && messageId == startLoadFromMessageId) {
+                    feedHighlightDialogId = dialog_id;
                     highlightMessageId = messageId;
                     highlightTaskId = taskId;
                     highlightPollOptionId = pollOptionId;
@@ -22696,9 +23376,9 @@ public class ChatActivity extends BaseFragment implements
                     scrollToMessagePosition = -9000;
                 }
             }
-            if (load_type != 2 && unreadMessageObject == null && createUnreadMessageAfterId != 0 &&
+            if (load_type != 2 && unreadMessageObject == null && (isFeed() ? isSameMessage(obj, feedUnreadObject) : createUnreadMessageAfterId != 0 &&
                     (currentEncryptedChat == null && (!obj.isOut() || obj.messageOwner.from_scheduled) && messageId >= createUnreadMessageAfterId || currentEncryptedChat != null && (!obj.isOut() || obj.messageOwner.from_scheduled) && messageId <= createUnreadMessageAfterId) &&
-                    (load_type == 1 || prevObj != null || prevObj == null && createUnreadLoading && a == messArr.size() - 1) && chatMode != MODE_SAVED && !isQuickRepliesOrWelcomeMessagesMode()) {
+                    (load_type == 1 || prevObj != null || prevObj == null && createUnreadLoading && a == messArr.size() - 1)) && chatMode != MODE_SAVED && !isQuickRepliesOrWelcomeMessagesMode()) {
                 TLRPC.Message dateMsg = new TLRPC.TL_message();
                 dateMsg.message = "";
                 dateMsg.id = 0;
@@ -22712,13 +23392,16 @@ public class ChatActivity extends BaseFragment implements
                     messages.add(messages.size() - 1, dateObj);
                 }
                 unreadMessageObject = dateObj;
-                if (load_type == 3) {
+                if (load_type == 3 && !isFeed()) {
                     scrollToMessage = unreadMessageObject;
                     startLoadFromMessageId = 0;
                     scrollToMessagePosition = -9000;
                 }
                 newRowsCount++;
             }
+        }
+        if (isFeed()) {
+            feedFocus(focusedDialogId);
         }
         checkGroupMessagesOrder();
         if (createUnreadLoading) {
@@ -23020,7 +23703,7 @@ public class ChatActivity extends BaseFragment implements
             showFloatingTopicView(false);
         }
         addSponsoredMessages(!isFirstLoading);
-        if (waitForMoreMessages && !loading) {
+        if (waitForMoreMessages && !loading && !isFeed()) {
             loading = true;
             waitingForLoad.add(lastLoadIndex);
             getMessagesController().loadMessages(dialog_id, mergeDialogId, false, 50, 0, 0, load_type == 2 && !cacheEndReached[0], minDate[0], classGuid, 0, 0, chatMode, threadMessageId, replyMaxReadId, lastLoadIndex++, isTopic);
@@ -23059,6 +23742,7 @@ public class ChatActivity extends BaseFragment implements
                     int k = messages.indexOf(object);
                     if (k >= 0) {
                         int fromPosition = chatLayoutManager.findFirstVisibleItemPosition();
+                        feedHighlightDialogId = dialog_id;
                         highlightMessageId = object.getId();
                         int direction;
                         if (postponedScrollMinMessageId != 0) {
@@ -23611,8 +24295,13 @@ public class ChatActivity extends BaseFragment implements
                     }
                     maxDate[0] = maxDate[1] = Integer.MIN_VALUE;
                     minDate[0] = minDate[1] = 0;
+                    clearFeedPeers();
                     waitingForLoad.add(lastLoadIndex);
-                    getMessagesController().loadMessages(dialog_id, mergeDialogId, false, 30, 0, 0, !cacheEndReached[0], minDate[0], classGuid, 0, 0, chatMode, threadMessageId, replyMaxReadId, lastLoadIndex++, isTopic);
+                    if (isFeed()) {
+                        feedLoader.loadOlder(30, lastLoadIndex++);
+                    } else {
+                        getMessagesController().loadMessages(dialog_id, mergeDialogId, false, 30, 0, 0, !cacheEndReached[0], minDate[0], classGuid, 0, 0, chatMode, threadMessageId, replyMaxReadId, lastLoadIndex++, isTopic);
+                    }
                     loading = true;
                 } else {
                     if (botButtons != null) {
@@ -24487,7 +25176,7 @@ public class ChatActivity extends BaseFragment implements
             long did = (Long) args[0];
             doOnIdle(() -> {
                 int msgId = (Integer) args[1];
-                MessageObject messageObject = messagesDict[did == dialog_id ? 0 : 1].get(msgId);
+                MessageObject messageObject = messagesDict[getDialogIndex(did)].get(msgId);
                 if (messageObject != null) {
                     messageObject.messageOwner.media.extended_media = (ArrayList<TLRPC.MessageExtendedMedia>) args[2];
                     messageObject.forceUpdate = true;
@@ -24510,7 +25199,7 @@ public class ChatActivity extends BaseFragment implements
                         messageObject.reactionsChanged = true;
                     }
                 }
-                MessageObject messageObject = messagesDict[did == dialog_id ? 0 : 1].get(msgId);
+                MessageObject messageObject = messagesDict[getDialogIndex(did)].get(msgId);
                 if (messageObject != null) {
                     MessageObject.updateReactions(messageObject.messageOwner, (TLRPC.TL_messageReactions) args[2]);
                     messageObject.forceUpdate = true;
@@ -24726,7 +25415,7 @@ public class ChatActivity extends BaseFragment implements
             if (did != dialog_id && did != mergeDialogId) {
                 return;
             }
-            int loadIndex = did == dialog_id ? 0 : 1;
+            int loadIndex = getDialogIndex(did);
             doOnIdle(() -> {
                 replaceMessageObjects(messageObjects, loadIndex, false);
             });
@@ -24906,7 +25595,7 @@ public class ChatActivity extends BaseFragment implements
                 if (did != dialog_id && did != mergeDialogId) {
                     continue;
                 }
-                MessageObject currentMessage = messagesDict[did == dialog_id ? 0 : 1].get(message.id);
+                MessageObject currentMessage = messagesDict[getDialogIndex(did)].get(message.id);
                 if (currentMessage != null) {
                     currentMessage.messageOwner.media = new TLRPC.TL_messageMediaWebPage();
                     currentMessage.messageOwner.media.webpage = message.media.webpage;
@@ -25053,7 +25742,7 @@ public class ChatActivity extends BaseFragment implements
                         final boolean wasFiltered = chatAdapter.isFiltered;
                         setFilterMessages(false);
                         if (!wasFiltered) {
-                            scrollToMessageId(messageId, 0, true, did == dialog_id ? 0 : 1, true, 0);
+                            scrollToMessageId(messageId, 0, true, getDialogIndex(did), true, 0);
                         } else {
                             updateVisibleRows();
                         }
@@ -26294,7 +26983,7 @@ public class ChatActivity extends BaseFragment implements
     }
 
     private void loadSendAsPeers(boolean animatedUpdate) {
-        if (sendAsPeersObj != null || currentChat == null || !ChatObject.canSendAsPeers(currentChat) || chatActivityEnterView == null || ChatObject.isMonoForum(currentChat)) {
+        if (isFeed() || sendAsPeersObj != null || currentChat == null || !ChatObject.canSendAsPeers(currentChat) || chatActivityEnterView == null || ChatObject.isMonoForum(currentChat)) {
             return;
         }
         sendAsPeersObj = getMessagesController().getSendAsPeers(dialog_id);
@@ -26308,7 +26997,7 @@ public class ChatActivity extends BaseFragment implements
     private Pattern sponsoredUrlPattern;
     private MessageObject botSponsoredMessage;
     private void addSponsoredMessages(boolean animated) {
-        if (sponsoredMessagesAdded || chatMode != 0 || !ChatObject.isChannel(currentChat) && !UserObject.isBot(currentUser) || !forwardEndReached[0] || getUserConfig().isPremium() && getMessagesController().isSponsoredDisabled() || isReport()) {
+        if (isFeed() || sponsoredMessagesAdded || chatMode != 0 || !ChatObject.isChannel(currentChat) && !UserObject.isBot(currentUser) || !forwardEndReached[0] || getUserConfig().isPremium() && getMessagesController().isSponsoredDisabled() || isReport()) {
             return;
         }
         MessagesController.SponsoredMessagesInfo res = getMessagesController().getSponsoredMessages(dialog_id);
@@ -27199,7 +27888,7 @@ public class ChatActivity extends BaseFragment implements
                         for (int b = 0; b < size; b++) {
                             final MessageObject lastMessage = messages.get(b);
                             if (lastMessage.type >= 0 && lastMessage.messageOwner.date > 0) {
-                                if (chatMode != MODE_SCHEDULED && lastMessage.messageOwner.id > 0 && obj.messageOwner.id > 0 && lastMessage.messageOwner.id < obj.messageOwner.id || lastMessage.messageOwner.date < obj.messageOwner.date || lastMessage.messageOwner.date == obj.messageOwner.date) {
+                                if (chatMode != MODE_SCHEDULED && !isFeed() && lastMessage.messageOwner.id > 0 && obj.messageOwner.id > 0 && lastMessage.messageOwner.id < obj.messageOwner.id || lastMessage.messageOwner.date < obj.messageOwner.date || lastMessage.messageOwner.date == obj.messageOwner.date) {
                                     MessageObject.GroupedMessages lastGroupedMessages;
                                     if (lastMessage.getGroupId() != 0) {
                                         lastGroupedMessages = groupedMessagesMap.get(lastMessage.getGroupId());
@@ -27267,7 +27956,7 @@ public class ChatActivity extends BaseFragment implements
                     minDate[0] = obj.messageOwner.date;
                 }
 
-                if (obj.isOut() && !(obj.messageOwner.action instanceof TLRPC.TL_messageActionTodoCompletions || obj.messageOwner.action instanceof TLRPC.TL_messageActionTodoAppendTasks) && !obj.messageOwner.from_scheduled) {
+                if (obj.isOut() && !isFeed() && !(obj.messageOwner.action instanceof TLRPC.TL_messageActionTodoCompletions || obj.messageOwner.action instanceof TLRPC.TL_messageActionTodoAppendTasks) && !obj.messageOwner.from_scheduled) {
                     removeUnreadPlane(true);
                     hideInfoView();
                     hasFromMe = true;
@@ -27617,6 +28306,7 @@ public class ChatActivity extends BaseFragment implements
         newsPreviewShown = true;
         newsPreviewNeedScroll = true;
         if (needSelectFromMessageId) {
+            feedHighlightDialogId = dialog_id;
             highlightMessageId = obj.getId();
         }
     }
@@ -28042,8 +28732,13 @@ public class ChatActivity extends BaseFragment implements
                 }
                 maxDate[0] = maxDate[1] = Integer.MIN_VALUE;
                 minDate[0] = minDate[1] = 0;
+                clearFeedPeers();
                 waitingForLoad.add(lastLoadIndex);
-                getMessagesController().loadMessages(dialog_id, mergeDialogId, false, 30, 0, 0, !cacheEndReached[0], minDate[0], classGuid, 0, 0, chatMode, threadMessageId, replyMaxReadId, lastLoadIndex++, isTopic);
+                if (isFeed()) {
+                    feedLoader.loadOlder(30, lastLoadIndex++);
+                } else {
+                    getMessagesController().loadMessages(dialog_id, mergeDialogId, false, 30, 0, 0, !cacheEndReached[0], minDate[0], classGuid, 0, 0, chatMode, threadMessageId, replyMaxReadId, lastLoadIndex++, isTopic);
+                }
                 loading = true;
             } else {
                 if (botButtons != null) {
@@ -29518,7 +30213,7 @@ public class ChatActivity extends BaseFragment implements
                     muteItemGap.setVisibility(View.VISIBLE);
                 }
             }
-            if (isInsideContainer || forceNoBottom) {
+            if (isInsideContainer || forceNoBottom || isFeed()) {
                 bottomChannelButtonsLayout.setVisibility(View.GONE);
                 chatActivityEnterView.setVisibility(View.GONE);
             } else if (isReport()) {
@@ -29856,7 +30551,7 @@ public class ChatActivity extends BaseFragment implements
     }
 
     private void updatePinnedMessageView(boolean animated, int animateToNext) {
-        if (currentEncryptedChat != null || chatMode != 0) {
+        if (currentEncryptedChat != null || chatMode != 0 || isFeed()) {
             return;
         }
         int pinned_msg_id;
@@ -30599,7 +31294,7 @@ public class ChatActivity extends BaseFragment implements
 
     public void updateTopPanel(boolean animated) {
         checkLinksHidden();
-        if (chatMode != 0 && chatMode != MODE_SUGGESTIONS || topPanelLayout == null) {
+        if (chatMode != 0 && chatMode != MODE_SUGGESTIONS || topPanelLayout == null || isFeed()) {
             return;
         }
         SharedPreferences preferences = MessagesController.getNotificationsSettings(currentAccount);
@@ -31423,10 +32118,14 @@ public class ChatActivity extends BaseFragment implements
             pinnedMessageImageView[0].setHasBlur(pinnedImageHasBlur);
         }
 
-        if (chatMode == 0) {
-            getNotificationsController().setOpenedDialogId(dialog_id, getTopicId());
+        if (isFeed()) {
+            setFeedVisible(true);
+        } else {
+            if (chatMode == 0) {
+                getNotificationsController().setOpenedDialogId(dialog_id, getTopicId());
+            }
+            getMessagesController().setLastVisibleDialogId(dialog_id, chatMode == MODE_SCHEDULED, true);
         }
-        getMessagesController().setLastVisibleDialogId(dialog_id, chatMode == MODE_SCHEDULED, true);
         if (scrollToTopOnResume) {
             if (scrollToTopUnReadOnResume && scrollToMessage != null) {
                 if (chatListView != null) {
@@ -31468,7 +32167,7 @@ public class ChatActivity extends BaseFragment implements
         pausedDraft = null;
         applyDraftMaybe(draftChanged, draftChanged);
         applyChatLinkMessageMaybe();
-        if (bottomChannelButtonsLayout != null && bottomChannelButtonsLayout.getVisibility() != View.VISIBLE && !actionBar.isSearchFieldVisible() && chatMode != MODE_SEARCH && !BaseFragment.hasSheets(this)) {
+        if (!isFeed() && bottomChannelButtonsLayout != null && bottomChannelButtonsLayout.getVisibility() != View.VISIBLE && !actionBar.isSearchFieldVisible() && chatMode != MODE_SEARCH && !BaseFragment.hasSheets(this)) {
             chatActivityEnterView.setFieldFocused(true);
         }
         if (chatActivityEnterView != null) {
@@ -31518,6 +32217,18 @@ public class ChatActivity extends BaseFragment implements
         } else {
             AndroidUtilities.requestAdjustResize(getParentActivity(), classGuid);
         }
+    }
+
+    @Override
+    public void removeSelfFromStack(boolean immediate) {
+        if (!isFeed()) { // a page of the main screen
+            super.removeSelfFromStack(immediate);
+        }
+    }
+
+    @Override
+    public boolean finishFragment(boolean animated) {
+        return !isFeed() && super.finishFragment(animated);
     }
 
     @Override
@@ -31579,7 +32290,9 @@ public class ChatActivity extends BaseFragment implements
             closeMenu();
         }
         long replyId = threadMessageId;
-        getMessagesController().markDialogAsReadNow(dialog_id, replyId);
+        if (!isFeed()) {
+            getMessagesController().markDialogAsReadNow(dialog_id, replyId);
+        }
         final boolean keepVoiceRecording = keepVoiceRecordingOnPause && saveVoiceRecordingForRestore();
         keepVoiceRecordingOnPause = false;
         if (keepVoiceRecording) {
@@ -31598,12 +32311,16 @@ public class ChatActivity extends BaseFragment implements
         MediaController.getInstance().stopRaiseToEarSensors(this, true, !keepVoiceRecording);
         paused = true;
         wasPaused = true;
-        if (chatMode == 0) {
+        if (chatMode == 0 && !isFeed()) {
             getNotificationsController().setOpenedDialogId(0, 0);
         }
         Bulletin.removeDelegate(this);
-        getMessagesController().setLastVisibleDialogId(dialog_id, chatMode == MODE_SCHEDULED, false);
-        if (!ignoreAttachOnPause && chatActivityEnterView != null && bottomChannelButtonsLayout != null && bottomChannelButtonsLayout.getVisibility() != View.VISIBLE) {
+        if (isFeed()) {
+            setFeedVisible(false);
+        } else {
+            getMessagesController().setLastVisibleDialogId(dialog_id, chatMode == MODE_SCHEDULED, false);
+        }
+        if (!isFeed() && !ignoreAttachOnPause && chatActivityEnterView != null && bottomChannelButtonsLayout != null && bottomChannelButtonsLayout.getVisibility() != View.VISIBLE) {
             chatActivityEnterView.onPause();
             chatActivityEnterView.setFieldFocused(false);
         }
@@ -31617,7 +32334,7 @@ public class ChatActivity extends BaseFragment implements
         if (contentView != null) {
             contentView.onPause();
         }
-        if (chatMode == 0 || chatMode == MODE_SAVED && getUserConfig().getClientUserId() == getSavedDialogId() || chatMode == MODE_SUGGESTIONS && ChatObject.isMonoForum(currentChat)) {
+        if (!isFeed() && (chatMode == 0 || chatMode == MODE_SAVED && getUserConfig().getClientUserId() == getSavedDialogId() || chatMode == MODE_SUGGESTIONS && ChatObject.isMonoForum(currentChat))) {
             saveDraft();
             pausedDraft = getMediaDataController().getDraft(dialog_id, chatMode == MODE_SAVED ? 0 : threadMessageId);
             pausedDraftSaved = true;
@@ -31628,6 +32345,7 @@ public class ChatActivity extends BaseFragment implements
                 SharedPreferences.Editor editor = MessagesController.getNotificationsSettings(currentAccount).edit();
                 int messageId = 0;
                 int offset = 0;
+                long messageDialogId = 0;
                 if (chatLayoutManager != null) {
                     boolean sponsoredMessageFound = false;
                     for (int i = 0; i < chatListView.getChildCount(); i++) {
@@ -31652,6 +32370,9 @@ public class ChatActivity extends BaseFragment implements
                             }
                             if (mid == 0) {
                                 holder = (RecyclerListView.Holder) chatListView.findViewHolderForAdapterPosition(position + 1);
+                                if (isFeed() && holder != null && holder.itemView instanceof ChatMessageCell) {
+                                    messageObject = ((ChatMessageCell) holder.itemView).getMessageObject();
+                                }
                             }
                             boolean ignore = false;
                             int count = 0;
@@ -31676,6 +32397,7 @@ public class ChatActivity extends BaseFragment implements
                             if (holder != null && !ignore) {
                                 if (messageObject != null) {
                                     messageId = messageObject.getId();
+                                    messageDialogId = messageObject.getDialogId();
                                 }
                                 if (messageId > 0 && currentEncryptedChat == null || messageId < 0 && currentEncryptedChat != null) {
                                     offset = holder.itemView.getBottom() - chatListView.getMeasuredHeight();
@@ -31689,7 +32411,10 @@ public class ChatActivity extends BaseFragment implements
                         }
                     }
                 }
-                if (messageId != 0) {
+                if (isFeed()) {
+                    pausedOnLastMessage = messageId == 0;
+                    FeedController.getInstance(currentAccount).setPosition(feedFolderId, messageId == 0 ? null : new FeedController.Position(messageDialogId, messageId, offset));
+                } else if (messageId != 0) {
                     editor.putInt("diditem" + NotificationsController.getSharedPrefKey(dialog_id, getTopicId()), messageId);
                     editor.putInt("diditemo" + NotificationsController.getSharedPrefKey(dialog_id, getTopicId()), offset);
                 } else {
@@ -31833,6 +32558,9 @@ public class ChatActivity extends BaseFragment implements
     private TLRPC.DraftMessage pausedDraft;
     private boolean pausedDraftSaved;
     public void applyDraftMaybe(boolean canClear, boolean forceSet) {
+        if (isFeed()) {
+            return;
+        }
         if (chatActivityEnterView == null || chatMode != 0 && chatMode != MODE_SUGGESTIONS && (chatMode != MODE_SAVED || getUserConfig().getClientUserId() != getSavedDialogId())) {
             return;
         }
@@ -32215,6 +32943,11 @@ public class ChatActivity extends BaseFragment implements
     }
 
     private void createDeleteMessagesAlert(final MessageObject finalSelectedObject, final MessageObject.GroupedMessages finalSelectedGroup, boolean hideDimAfter) {
+        if (finalSelectedObject != null) {
+            feedFocus(finalSelectedObject);
+        } else if (!feedFocusSelection()) {
+            return;
+        }
         if (finalSelectedObject == null && (selectedMessagesIds[0].size() + selectedMessagesIds[1].size()) == 0) {
             return;
         }
@@ -32542,7 +33275,7 @@ public class ChatActivity extends BaseFragment implements
             allowChatActions = false;
         }
 
-        if (currentChat != null && (ChatObject.isChannel(currentChat) && !ChatObject.canPost(currentChat) && !currentChat.megagroup)) {
+        if (currentChat != null && (ChatObject.isChannel(currentChat) && (!ChatObject.canPost(currentChat) || isFeed()) && !currentChat.megagroup)) {
             allowChatActions = false;
         }
 
@@ -34747,6 +35480,11 @@ public class ChatActivity extends BaseFragment implements
         if (messageObject == null || getParentActivity() == null) {
             return;
         }
+        if (isFeed()) { // the feed has no input field: the post is edited in its channel
+            feedFocus(messageObject);
+            openFeedPost(messageObject.getId(), true);
+            return;
+        }
         if (selectionReactionsOverlay != null && selectionReactionsOverlay.isVisible()) {
             selectionReactionsOverlay.setHiddenByScroll(true);
         }
@@ -35291,7 +36029,7 @@ public class ChatActivity extends BaseFragment implements
                 break;
             }
             case OPTION_REPLY: {
-                if (selectedObject != null && currentChat != null && (ChatObject.isNotInChat(currentChat) && !ChatObject.isMonoForum(currentChat) && !isThreadChat() || ChatObject.isChannel(currentChat) && !ChatObject.canPost(currentChat) && !currentChat.megagroup || !ChatObject.canSendMessages(currentChat))) {
+                if (selectedObject != null && currentChat != null && (ChatObject.isNotInChat(currentChat) && !ChatObject.isMonoForum(currentChat) && !isThreadChat() || ChatObject.isChannel(currentChat) && (!ChatObject.canPost(currentChat) || isFeed()) && !currentChat.megagroup || !ChatObject.canSendMessages(currentChat))) {
                     if (selectedObject.messageOwner != null && selectedObject.messageOwner.noforwards) {
                         return;
                     }
@@ -36195,7 +36933,7 @@ public class ChatActivity extends BaseFragment implements
 
             MessagesStorage.TopicKey topicKey = dids.get(0);
             final long did = topicKey.dialogId;
-            if (did != dialog_id || getTopicId() != topicKey.topicId || chatMode == MODE_PINNED) {
+            if (did != dialog_id || getTopicId() != topicKey.topicId || chatMode == MODE_PINNED || isFeed()) {
                 Bundle args = new Bundle();
                 args.putBoolean("scrollToTopOnResume", scrollToTopOnResume);
                 if (DialogObject.isEncryptedDialog(did)) {
@@ -36585,11 +37323,16 @@ public class ChatActivity extends BaseFragment implements
         int count = chatListView.getChildCount();
         MessageObject editingMessageObject = chatActivityEnterView != null ? chatActivityEnterView.getEditingMessageObject() : null;
         long linkedChatId = chatInfo != null ? chatInfo.linked_chat_id : 0;
+        final long focusedDialogId = dialog_id;
         for (int a = 0; a < count; a++) {
             View view = chatListView.getChildAt(a);
             if (view instanceof ChatMessageCell) {
                 ChatMessageCell cell = (ChatMessageCell) view;
                 MessageObject messageObject = cell.getMessageObject();
+                if (isFeed()) {
+                    feedFocus(messageObject);
+                    linkedChatId = chatInfo != null ? chatInfo.linked_chat_id : 0;
+                }
 
                 boolean disableSelection = false;
                 boolean selected = false;
@@ -36600,8 +37343,8 @@ public class ChatActivity extends BaseFragment implements
                     highlightTaskId = null;
                     highlightPollOptionId = null;
                     cell.setCheckBoxVisible(threadMessageObjects == null || messageObject == null || !threadMessageObjects.contains(messageObject), true);
-                    int idx = messageObject == null || messageObject.getDialogId() == dialog_id ? 0 : 1;
-                    if (messageObject != null && selectedMessagesIds[idx].indexOfKey(messageObject.getId()) >= 0) {
+                    int idx = messageObject == null ? 0 : getDialogIndex(messageObject.getDialogId());
+                    if (messageObject != null && isMessageSelected(idx, messageObject)) {
                         setCellSelectionBackground(messageObject, cell, idx, true);
                         selected = true;
                     } else {
@@ -36624,7 +37367,7 @@ public class ChatActivity extends BaseFragment implements
                 if (cell != scrimView) {
                     cell.setCheckPressed(!disableSelection, disableSelection && selected);
                 }
-                cell.setHighlighted(highlightMessageId != Integer.MAX_VALUE && messageObject != null && messageObject.getId() == highlightMessageId);
+                cell.setHighlighted(isMessageHighlighted(messageObject));
                 if (highlightMessageId != Integer.MAX_VALUE) {
                     startMessageUnselect();
                 }
@@ -36658,6 +37401,7 @@ public class ChatActivity extends BaseFragment implements
                 cell.setSpoilersSuppressed(chatListView.getScrollState() != RecyclerView.SCROLL_STATE_IDLE);
             }
         }
+        feedFocus(focusedDialogId);
         if (lastVisibleItem != RecyclerView.NO_POSITION) {
             chatLayoutManager.scrollToPositionWithOffset(lastVisibleItem, top);
         }
@@ -36686,11 +37430,16 @@ public class ChatActivity extends BaseFragment implements
         int count = chatListView.getChildCount();
         MessageObject editingMessageObject = chatActivityEnterView != null ? chatActivityEnterView.getEditingMessageObject() : null;
         long linkedChatId = chatInfo != null ? chatInfo.linked_chat_id : 0;
+        final long focusedDialogId = dialog_id;
         for (int a = 0; a < count; a++) {
             View view = chatListView.getChildAt(a);
             if (view instanceof ChatMessageCell) {
                 ChatMessageCell cell = (ChatMessageCell) view;
                 MessageObject messageObject = cell.getMessageObject();
+                if (isFeed()) {
+                    feedFocus(messageObject);
+                    linkedChatId = chatInfo != null ? chatInfo.linked_chat_id : 0;
+                }
 
                 if (condition.run(messageObject)) {
                     messageObject.forceUpdate = true;
@@ -36699,6 +37448,7 @@ public class ChatActivity extends BaseFragment implements
                 }
             }
         }
+        feedFocus(focusedDialogId);
         if (lastVisibleItem != RecyclerView.NO_POSITION) {
             chatLayoutManager.scrollToPositionWithOffset(lastVisibleItem, top);
         }
@@ -36737,7 +37487,7 @@ public class ChatActivity extends BaseFragment implements
             boolean started = false;
             for (int a = messages.size() - 1; a >= 0; a--) {
                 MessageObject messageObject = messages.get(a);
-                if (messageObject.getDialogId() == mergeDialogId && startMessageObject.getDialogId() != mergeDialogId) {
+                if (messageObject.getDialogId() == mergeDialogId && startMessageObject.getDialogId() != mergeDialogId || isFeed() && messageObject.getDialogId() != startDialogId) {
                     continue;
                 }
                 if ((currentEncryptedChat == null && messageObject.getId() > messageId || currentEncryptedChat != null && messageObject.getId() < messageId) && (messageObject.isVoice() || messageObject.isRoundVideo()) && !messageObject.isVoiceOnce() && !messageObject.isRoundOnce() && (!playingUnreadMedia || messageObject.isContentUnread() && !messageObject.isOut())) {
@@ -36864,6 +37614,14 @@ public class ChatActivity extends BaseFragment implements
 
     public void openHashtagSearch(String hashtag, boolean forcePublic) {
         if (hashtag.isEmpty() || (!hashtag.startsWith("#") && !hashtag.startsWith("$"))) {
+            return;
+        }
+
+        if (isFeed()) { // the search of a chat is in its header: it opens in the channel of the post
+            final ChatActivity chatActivity = ChatActivity.of(dialog_id);
+            if (presentFragment(chatActivity)) {
+                chatActivity.openHashtagSearch(hashtag, forcePublic);
+            }
             return;
         }
 
@@ -37878,7 +38636,7 @@ public class ChatActivity extends BaseFragment implements
         if (groupedMessages != null) {
             boolean hasUnselected = false;
             for (int a = 0; a < groupedMessages.messages.size(); a++) {
-                if (selectedMessagesIds[idx].indexOfKey(groupedMessages.messages.get(a).getId()) < 0) {
+                if (!isMessageSelected(idx, groupedMessages.messages.get(a))) {
                     hasUnselected = true;
                     break;
                 }
@@ -38346,7 +39104,7 @@ public class ChatActivity extends BaseFragment implements
                     EmbedBottomSheet.show(ChatActivity.this, messageObject, photoViewerProvider, webPage.site_name, webPage.title, webPage.url, webPage.embed_url, webPage.embed_width, webPage.embed_height, seekTime, isKeyboardVisible());
                 } else {
                     if (!messageObject.isVideo() && messageObject.replyMessageObject != null) {
-                        MessageObject obj = messagesDict[messageObject.replyMessageObject.getDialogId() == dialog_id ? 0 : 1].get(messageObject.replyMessageObject.getId());
+                        MessageObject obj = messagesDict[getDialogIndex(messageObject.replyMessageObject.getDialogId())].get(messageObject.replyMessageObject.getId());
                         cell = null;
                         if (obj == null) {
                             messageObject = messageObject.replyMessageObject;
@@ -38360,7 +39118,7 @@ public class ChatActivity extends BaseFragment implements
             } else if (messageObject != null && str.startsWith("audio")) {
                 int seekTime = Utilities.parseInt(str);
                 if (!messageObject.isMusic() && messageObject.replyMessageObject != null) {
-                    messageObject = messagesDict[messageObject.replyMessageObject.getDialogId() == dialog_id ? 0 : 1].get(messageObject.replyMessageObject.getId());
+                    messageObject = messagesDict[getDialogIndex(messageObject.replyMessageObject.getDialogId())].get(messageObject.replyMessageObject.getId());
                 }
                 if (messageObject == null) {
                     return;
@@ -39194,6 +39952,16 @@ public class ChatActivity extends BaseFragment implements
 
         @Override
         public void onBindViewHolder(RecyclerView.ViewHolder holder, int position) {
+            if (isFeed() && position >= messagesStartRow && position < messagesEndRow) {
+                final long focusedDialogId = feedFocus(getMessages().get(position - messagesStartRow));
+                bindRow(holder, position);
+                feedFocus(focusedDialogId);
+            } else {
+                bindRow(holder, position);
+            }
+        }
+
+        private void bindRow(RecyclerView.ViewHolder holder, int position) {
             if (position == botInfoRow || position == botInfoEmptyRow) {
                 BotHelpCell helpView = (BotHelpCell) holder.itemView;
                 if (UserObject.isReplyUser(currentUser)) {
@@ -39276,6 +40044,7 @@ public class ChatActivity extends BaseFragment implements
                     messageCell.isSavedChat = chatMode == MODE_SAVED;
                     messageCell.isSavedPreviewChat = chatMode == MODE_SAVED && isInsideContainer;
                     messageCell.isBot = currentUser != null && currentUser.bot;
+                    messageCell.isFeed = isFeed();
                     messageCell.isMegagroup = ChatObject.isChannel(currentChat) && currentChat.megagroup;
                     messageCell.isForum = ChatObject.isForum(currentChat);
                     messageCell.isMonoForum = ChatObject.isMonoForum(currentChat);
@@ -39495,7 +40264,7 @@ public class ChatActivity extends BaseFragment implements
                     messageCell.setShowTopic(true);
                     messageCell.setMessageObject(message, groupedMessages, pinnedBottom, pinnedTop, firstInChat, lastInChatList);
                     messageCell.setSpoilersSuppressed(chatListView.getScrollState() != RecyclerView.SCROLL_STATE_IDLE);
-                    messageCell.setHighlighted(highlightMessageId != Integer.MAX_VALUE && message.getId() == highlightMessageId);
+                    messageCell.setHighlighted(isMessageHighlighted(message));
                     if (messageCell.isHighlighted() && highlightMessageQuote != null) {
                         final long now = System.currentTimeMillis();
                         messageCell.setHighlightedText(highlightMessageQuote, true, highlightMessageQuoteOffset, highlightMessageQuoteFirst || now - highlightMessageQuoteFirstTime < 200);
@@ -39872,8 +40641,8 @@ public class ChatActivity extends BaseFragment implements
                     highlightMessageQuoteFirstTime = 0;
                     highlightMessageQuote = null;
                     messageCell.setCheckBoxVisible(threadMessageObjects == null || !threadMessageObjects.contains(message), false);
-                    int idx = message.getDialogId() == dialog_id ? 0 : 1;
-                    if (selectedMessagesIds[idx].indexOfKey(message.getId()) >= 0) {
+                    int idx = getDialogIndex(message.getDialogId());
+                    if (isMessageSelected(idx, message)) {
                         setCellSelectionBackground(message, messageCell, idx, false);
                         selected = true;
                     } else {
@@ -39897,7 +40666,7 @@ public class ChatActivity extends BaseFragment implements
                 }
 
                 if (!inPreviewMode || !messageCell.isHighlighted()) {
-                    messageCell.setHighlighted(highlightMessageId != Integer.MAX_VALUE && (messageCell.getMessageObject() != null && messageCell.getMessageObject().getId() == highlightMessageId || messageCell.getCurrentMessagesGroup() != null && messageCell.getCurrentMessagesGroup().contains(highlightMessageId)));
+                    messageCell.setHighlighted(highlightMessageId != Integer.MAX_VALUE && (!isFeed() || message.getDialogId() == feedHighlightDialogId) && (messageCell.getMessageObject() != null && messageCell.getMessageObject().getId() == highlightMessageId || messageCell.getCurrentMessagesGroup() != null && messageCell.getCurrentMessagesGroup().contains(highlightMessageId)));
                     if (messageCell.isHighlighted() && highlightMessageQuote != null) {
                         final long now = System.currentTimeMillis();
                         if (!messageCell.setHighlightedText(highlightMessageQuote, true, highlightMessageQuoteOffset, highlightMessageQuoteFirst || now - highlightMessageQuoteFirstTime < 200) && showNoQuoteAlert) {
@@ -41191,6 +41960,20 @@ public class ChatActivity extends BaseFragment implements
                 return;
             }
             undoView.showWithAction(dialog_id, UndoView.ACTION_IMPORT_INFO, null);
+        }
+
+        @Override
+        public void didPressFeedSource(ChatMessageCell cell) {
+            final MessageObject messageObject = cell.getMessageObject();
+            if (messageObject == null) {
+                return;
+            }
+            if (actionBar.isActionModeShowed() || isReport()) {
+                processRowSelect(cell, true, cell.getLastTouchX(), cell.getLastTouchY());
+                return;
+            }
+            feedFocus(messageObject);
+            openFeedPost(messageObject.getId(), true);
         }
 
         @Override
@@ -44851,7 +45634,7 @@ public class ChatActivity extends BaseFragment implements
         ThemeDelegate() {
             isDark = Theme.getActiveTheme().isDark();
             boolean setup = false;
-            if (isThemeChangeAvailable(false)) {
+            if (isThemeChangeAvailable(false) && !isFeed()) {
                 chatTheme = ChatThemeController.getInstance(currentAccount).getDialogTheme(dialog_id);
                 wallpaper = ChatThemeController.getInstance(currentAccount).getDialogWallpaper(dialog_id);
                 if (chatTheme != null || wallpaper != null) {
@@ -47278,7 +48061,7 @@ public class ChatActivity extends BaseFragment implements
             allowChatActions = false;
         }
 
-        if (currentChat != null && (ChatObject.isChannel(currentChat) && !ChatObject.canPost(currentChat) && !currentChat.megagroup)) {
+        if (currentChat != null && (ChatObject.isChannel(currentChat) && (!ChatObject.canPost(currentChat) || isFeed()) && !currentChat.megagroup)) {
             allowChatActions = false;
         }
 
@@ -47931,6 +48714,9 @@ public class ChatActivity extends BaseFragment implements
     /* */
 
     private float calculateInputIslandHeight(boolean target) {
+        if (isFeed()) { // the tabs of the main screen are in place of the input field
+            return dp(DialogsActivity.MAIN_TABS_HEIGHT);
+        }
         final float enterViewIslandHeight = Math.max(
             chatActivityEnterView != null ? chatActivityEnterView.getIslandTotalHeight(target): 0, dp(44));
 
@@ -48018,7 +48804,7 @@ public class ChatActivity extends BaseFragment implements
             fadeHeight += actionBar.getMeasuredHeight();
             fadeHeight += dp(7 - 6);
         }
-        fadeHeight += getTopPanelHeightWithPadding(dp(7));
+        fadeHeight += getTopPanelHeightWithPadding(dp(7)) + feedTabsHeight;
         if (topicsTabs != null) {
             fadeHeight += getTopicTabsSideSize(TopicsTabsView.Position.TOP);
         }
@@ -48139,8 +48925,22 @@ public class ChatActivity extends BaseFragment implements
         chatListView.setVisibility(visible ? View.VISIBLE : View.INVISIBLE);
     }
 
+    /** The feed has a header of its own: this one only shows the actions for the selected posts. */
+    private void checkUi_feedActionMode() {
+        if (!isFeed()) {
+            return;
+        }
+        final float factor = actionBar.getActionModeFactor();
+        actionBar.setAlpha(factor);
+        if (feedDelegate != null) {
+            feedDelegate.onFeedActionModeChanged(factor);
+        }
+    }
+
     private void checkUi_avatarContainerVisibility() {
-        if (avatarContainer != null) {
+        if (avatarContainer != null && isFeed()) {
+            avatarContainer.setVisibility(View.GONE);
+        } else if (avatarContainer != null) {
             final float factor1 = 1f - actionBar.getActionModeFactor();
             final float factor2 = 1f - animatorSearchFieldVisibility.getFloatValue();
             final float factor = factor1 * factor2;
@@ -48270,7 +49070,7 @@ public class ChatActivity extends BaseFragment implements
             bottomOverlay.setTranslationY(dp(54) * hideFactor);
         }
         if (chatInputViewsContainer != null) {
-            chatInputViewsContainer.setInputBubbleAlpha((int) (255 * (1f - hideFactor)));
+            chatInputViewsContainer.setInputBubbleAlpha(isFeed() ? 0 : (int) (255 * (1f - hideFactor)));
             chatInputViewsContainer.setInputBubbleTranslationY(dp(54) * hideFactor);
         }
         updateEnterViewGestureExclusionRects();

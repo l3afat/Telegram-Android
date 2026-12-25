@@ -22066,24 +22066,14 @@ public class MessagesController extends BaseController implements NotificationCe
         }
     }
 
-    /** The news_feed app config: the News main tab offered to this user (else Contacts, and the optional Calls tab, as before it). */
+    /** The built-in News are off in this app: the feed of the chosen channels ({@link FeedController}) is in their place. */
     public boolean newsFeedAllowed() {
-        final String v = config.newsFeed.get();
-        if (v == null) return false;
-        switch (v) {
-            case "premium":
-                return getUserConfig().isPremium();
-            case "enabled":
-                return true;
-            default:
-            case "disabled":
-                return false;
-        }
+        return false;
     }
 
-    /** The Calls main tab takes the place of Settings: the user turned it on, and News are not there instead. */
+    /** The main tabs are the feed, the chats and the profile: calls open from the menu of the chats. */
     public boolean callsTabShown() {
-        return getUserConfig().showCallsTab && !newsFeedAllowed();
+        return false;
     }
 
     /** The speech_to_text app config: on-device speech recognition offered to this user. */

@@ -826,6 +826,18 @@ public class FilterTabsView extends FrameLayout {
         }
     }
 
+    private boolean spreadTabs;
+
+    /** without an "All Chats" tab: tabs take the whole width when they are narrower, as they do with it */
+    public void setSpreadTabs(boolean spread) {
+        spreadTabs = spread;
+    }
+
+    /** the folders behind the tabs, in the same order */
+    protected ArrayList<MessagesController.DialogFilter> getFilters() {
+        return MessagesController.getInstance(UserConfig.selectedAccount).getDialogFilters();
+    }
+
     private boolean animatingIndicator;
     private float animatingIndicatorProgress;
     private int manualScrollingToPosition = -1;
@@ -1714,6 +1726,9 @@ public class FilterTabsView extends FrameLayout {
                 invalidated = false;
             } else {
                 // Tabs without an "All Chats" tab still need their positions for the swipe indicator.
+                if (spreadTabs) {
+                    extraTabWidth = allTabsWidth < width ? (width - allTabsWidth) / tabs.size() : 0;
+                }
                 if (additionalTabWidth != extraTabWidth) {
                     additionalTabWidth = extraTabWidth;
                     ignoreLayout = true;
@@ -1724,6 +1739,7 @@ public class FilterTabsView extends FrameLayout {
                     ignoreLayout = false;
                 }
                 updateTabsWidths();
+                invalidated = false;
             }
         }
         final int height = getPaddingTop() + dp(TABS_HEIGHT_DP) + getPaddingBottom() + (int) getUnreadOnlyBannerHeight();
@@ -1847,22 +1863,26 @@ public class FilterTabsView extends FrameLayout {
         adapter.notifyDataSetChanged();
         invalidate();
         if (!isEditing && orderChanged) {
-            MessagesStorage.getInstance(UserConfig.selectedAccount).saveDialogFiltersOrder();
-            TLRPC.TL_messages_updateDialogFiltersOrder req = new TLRPC.TL_messages_updateDialogFiltersOrder();
-            ArrayList<MessagesController.DialogFilter> filters = MessagesController.getInstance(UserConfig.selectedAccount).getDialogFilters();
-            for (int a = 0, N = filters.size(); a < N; a++) {
-                MessagesController.DialogFilter filter = filters.get(a);
-                if (filter.isDefault()) {
-                    req.order.add(0);
-                } else {
-                    req.order.add(filter.id);
-                }
-            }
-            MessagesController.getInstance(UserConfig.selectedAccount).lockFiltersInternal();
-            ConnectionsManager.getInstance(UserConfig.selectedAccount).sendRequest(req, (response, error) -> {
-            });
             orderChanged = false;
+            saveFiltersOrder();
         }
+    }
+
+    protected void saveFiltersOrder() {
+        MessagesStorage.getInstance(UserConfig.selectedAccount).saveDialogFiltersOrder();
+        TLRPC.TL_messages_updateDialogFiltersOrder req = new TLRPC.TL_messages_updateDialogFiltersOrder();
+        ArrayList<MessagesController.DialogFilter> filters = MessagesController.getInstance(UserConfig.selectedAccount).getDialogFilters();
+        for (int a = 0, N = filters.size(); a < N; a++) {
+            MessagesController.DialogFilter filter = filters.get(a);
+            if (filter.isDefault()) {
+                req.order.add(0);
+            } else {
+                req.order.add(filter.id);
+            }
+        }
+        MessagesController.getInstance(UserConfig.selectedAccount).lockFiltersInternal();
+        ConnectionsManager.getInstance(UserConfig.selectedAccount).sendRequest(req, (response, error) -> {
+        });
     }
 
     public void checkTabsCounter() {
@@ -1976,7 +1996,7 @@ public class FilterTabsView extends FrameLayout {
             if (idx1 < 0 || idx2 < 0 || idx1 >= count || idx2 >= count) {
                 return;
             }
-            ArrayList<MessagesController.DialogFilter> filters = MessagesController.getInstance(UserConfig.selectedAccount).getDialogFilters();
+            ArrayList<MessagesController.DialogFilter> filters = getFilters();
             MessagesController.DialogFilter filter1 = filters.get(idx1);
             MessagesController.DialogFilter filter2 = filters.get(idx2);
             int temp = filter1.order;
@@ -2030,7 +2050,7 @@ public class FilterTabsView extends FrameLayout {
             if (theIndex < 0 || theIndex >= count) {
                 return;
             }
-            ArrayList<MessagesController.DialogFilter> filters = MessagesController.getInstance(UserConfig.selectedAccount).getDialogFilters();
+            ArrayList<MessagesController.DialogFilter> filters = getFilters();
             int temp = positionToStableId.get(theIndex),
                 temp2 = tabs.get(theIndex).id;
             for (int i = theIndex - 1; i >= 0; --i) {
@@ -2083,7 +2103,7 @@ public class FilterTabsView extends FrameLayout {
 
         @Override
         public boolean onMove(@NonNull RecyclerView recyclerView, @NonNull RecyclerView.ViewHolder source, @NonNull RecyclerView.ViewHolder target) {
-            if (MessagesController.getInstance(UserConfig.selectedAccount).premiumFeaturesBlocked() && ((source.getAdapterPosition() == 0 || target.getAdapterPosition() == 0) && !UserConfig.getInstance(UserConfig.selectedAccount).isPremium())) {
+            if (MessagesController.getInstance(UserConfig.selectedAccount).premiumFeaturesBlocked() && ((source.getAdapterPosition() == 0 || target.getAdapterPosition() == 0) && tabs.get(0).isDefault && !UserConfig.getInstance(UserConfig.selectedAccount).isPremium())) {
                 return false;
             }
             adapter.swapElements(source.getAdapterPosition(), target.getAdapterPosition());

@@ -461,6 +461,7 @@ public class UserConfig extends BaseController {
 
     public void clearConfig() {
         getPreferences().edit().clear().apply();
+        FeedController.getInstance(currentAccount).clear();
 
         sharingMyLocationUntil = 0;
         lastMyLocationShareTime = 0;

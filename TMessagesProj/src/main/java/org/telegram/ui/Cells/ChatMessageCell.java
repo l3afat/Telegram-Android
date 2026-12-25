@@ -581,6 +581,10 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
 
         }
 
+        /** Feed: the post's source channel (its avatar and name above the post) was pressed. */
+        default void didPressFeedSource(ChatMessageCell cell) {
+        }
+
         default void didPressUserAvatar(ChatMessageCell cell, TLRPC.User user, float touchX, float touchY, boolean asForward) {
         }
 
@@ -1471,6 +1475,9 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
     public boolean isReportChat;
     public long linkedChatId;
     public boolean isRepliesChat;
+    /** The cell shows a post of the merged feed: its source channel is always named above it, in the forward header's style. */
+    public boolean isFeed;
+    private AvatarSpan feedSourceAvatar;
     public boolean isPinnedChat;
     private boolean isPressed;
     private boolean forwardName;
@@ -2141,7 +2148,9 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
         } else if (event.getAction() == MotionEvent.ACTION_UP || event.getAction() == MotionEvent.ACTION_CANCEL) {
             if (event.getAction() == MotionEvent.ACTION_UP && nameLayoutPressed) {
                 if (delegate != null) {
-                    if (viaOnly) {
+                    if (isFeedSourceShown()) {
+                        delegate.didPressFeedSource(this);
+                    } else if (viaOnly) {
                         if (currentViaBotUser != null && currentViaBotUser.bot_inline_placeholder == null) {
                             delegate.didPressViaBotNotInline(this, currentViaBotUser != null ? currentViaBotUser.id : 0);
                         } else {
@@ -16145,6 +16154,8 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
             currentNameBotVerificationId = 0;
             if (messageObject.customName != null) {
                 currentNameString = messageObject.customName;
+            } else if (isFeedSourceShown()) {
+                currentNameString = getFeedSourceName();
             } else if (needAuthorName) {
                 currentNameString = getAuthorName();
                 currentNameStatus = getAuthorStatus();
@@ -16165,6 +16176,19 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
             }
             if (adminString != null) {
                 nameWidth -= dp(8);
+            }
+            final boolean feedSourceAvatarShown = isFeedSourceShown() && !drawNameAvatar;
+            if (feedSourceAvatarShown) {
+                if (feedSourceAvatar == null) {
+                    feedSourceAvatar = new AvatarSpan(this, currentAccount);
+                    feedSourceAvatar.translate(0, dp(-.33f));
+                }
+                feedSourceAvatar.setSize((1.23f * ((int) Theme.chat_namePaint.getTextSize())) / AndroidUtilities.density);
+                feedSourceAvatar.setChat(getFeedSourceChat());
+                final SpannableStringBuilder withAvatar = new SpannableStringBuilder("A ");
+                withAvatar.setSpan(feedSourceAvatar, 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                withAvatar.append(nameStringFinal);
+                nameStringFinal = withAvatar;
             }
             nameStringFinal = TextUtils.ellipsize(nameStringFinal, Theme.chat_namePaint, nameWidth + additionalWidth - (viaBot ? viaWidth : 0), TextUtils.TruncateAt.END);
 
@@ -16227,7 +16251,9 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                 nameLayout = new StaticLayout(nameStringFinal, Theme.chat_namePaint, nameWidth + additionalWidth + dp(2), Layout.Alignment.ALIGN_NORMAL, 1.0f, 0.0f, false);
                 if (nameLayout.getLineCount() > 0) {
                     nameWidth = nameLayoutWidth = (int) Math.ceil(nameLayout.getLineWidth(0));
-                    if (!messageObject.isAnyKindOfSticker() || isCompactIn()) {
+                    if (isFeed && messageObject.type == MessageObject.TYPE_EMOJIS && !isCompactIn()) {
+                        namesOffset += getNameHeight() + dp(12);
+                    } else if (!messageObject.isAnyKindOfSticker() && !(isFeed && messageObject.shouldDrawWithoutBackground()) || isCompactIn()) {
                         // compact mode names stickers above them too, like any other message
                         namesOffset += getNameHeight();
                     }
@@ -17127,7 +17153,36 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
         return name;
     }
 
+    private boolean isFeedSourceShown() {
+        return isFeed && currentMessageObject != null && !currentMessageObject.isSponsored() && !currentMessageObject.isExpiredStory()
+            && currentMessageObject.type != MessageObject.TYPE_JOINED_CHANNEL
+            && (currentPosition == null || (currentPosition.flags & MessageObject.POSITION_FLAG_TOP) != 0);
+    }
+
+    private TLRPC.Chat getFeedSourceChat() {
+        return MessagesController.getInstance(currentAccount).getChat(-currentMessageObject.getDialogId());
+    }
+
+    /** Named the way the forward header names a channel post: "Channel" or "Channel (author)". */
+    private String getFeedSourceName() {
+        final TLRPC.Chat chat = getFeedSourceChat();
+        final String title = chat != null && chat.title != null ? chat.title : "";
+        if (chat != null && chat.signature_profiles && currentMessageObject.messageOwner.from_id != null) {
+            final long authorId = DialogObject.getPeerDialogId(currentMessageObject.messageOwner.from_id);
+            if (authorId != 0 && authorId != -chat.id) {
+                final String author = getNameFromDialogId(authorId);
+                if (!TextUtils.isEmpty(author)) {
+                    return String.format("%s (%s)", title, author);
+                }
+            }
+        }
+        return title;
+    }
+
     protected boolean isNeedAuthorName() {
+        if (isFeedSourceShown()) {
+            return true;
+        }
         if (currentMessageObject.forceAvatar || currentMessageObject.getDialogId() == UserObject.VERIFY && currentMessageObject.messageOwner != null && currentMessageObject.messageOwner.fwd_from != null) {
             return true;
         }
@@ -19479,6 +19534,20 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                     nameX += dp(20);
                 }
                 nameY = layoutHeight - dp(38);
+                if (isFeed) {
+                    // the source channel stands where the forward header of a sticker does, under that header if there is one
+                    nameY = dp(12);
+                    if (currentMessageObject.type == MessageObject.TYPE_EMOJIS) {
+                        nameX = backgroundDrawableLeft + transitionParams.deltaLeft + dp(12);
+                    } else {
+                        if (drawForwardedName && forwardedNameLayout[0] != null) {
+                            nameY += dp(4) + (int) Theme.chat_forwardNamePaint.getTextSize() * 2 + dp(14);
+                        }
+                        if (replyNameLayout != null) {
+                            nameY += replyHeight + dp(14);
+                        }
+                    }
+                }
                 float alphaProgress = currentMessageObject.isOut() && (checkBoxVisible || checkBoxAnimationInProgress) ? (1.0f - checkBoxAnimationProgress) : 1.0f;
 
                 rect.set((int) nameX - dp(12), (int) nameY - dp(5), (int) nameX + dp(12) + nameWidth, (int) nameY + dp(22));
@@ -19903,6 +19972,9 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                     forwardNameXLocal -= dp(78) * (isPlayingRound ? transitionParams.animateChangeProgress : (1f - transitionParams.animateChangeProgress));
                 }
                 forwardNameY = dp(12);
+                if (isFeed && currentMessageObject.type == MessageObject.TYPE_EMOJIS && drawNameLayout) {
+                    forwardNameY += getNameHeight() + dp(12);
+                }
                 forwardHeight = dp(4) + (int) Theme.chat_forwardNamePaint.getTextSize() * 2;
 
                 int backWidth = forwardedNameWidthLocal + dp(14);

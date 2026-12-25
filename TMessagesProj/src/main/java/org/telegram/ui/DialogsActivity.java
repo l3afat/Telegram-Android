@@ -111,6 +111,7 @@ import org.telegram.messenger.Emoji;
 import org.telegram.messenger.FileLoader;
 import org.telegram.messenger.FeedReports;
 import org.telegram.messenger.FeedTelemetry;
+import org.telegram.messenger.FeedController;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.FilesMigrationService;
 import org.telegram.messenger.ImageLoader;
@@ -585,6 +586,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     private ActionBarMenuSubItem pin2Item;
     @Nullable
     private ActionBarMenuSubItem addToFolderItem;
+    private ActionBarMenuSubItem addToFeedItem;
     @Nullable
     private ActionBarMenuSubItem removeFromFolderItem;
     @Nullable
@@ -714,6 +716,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     private final static int archive2 = 107;
     private final static int pin2 = 108;
     private final static int add_to_folder = 109;
+    private final static int add_to_feed = 119;
     private final static int remove_from_folder = 110;
     private final static int community_ungroup = 111;
 
@@ -3911,6 +3914,8 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                         hideActionMode(true);
                     });
                     showDialog(sheet);
+                } else if (id == add_to_feed) {
+                    showAddToFeed(new ArrayList<>(selectedDialogs));
                 } else if (id == remove_from_folder) {
                     MessagesController.DialogFilter filter = getMessagesController().getDialogFilters().get(viewPages[0].selectedType);
                     ArrayList<Long> neverShow = FiltersListBottomSheet.getDialogsCount(DialogsActivity.this, filter, selectedDialogs, false, false);
@@ -6694,6 +6699,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         archiveItem = otherItem.addSubItem(archive, R.drawable.msg_archive, LocaleController.getString(R.string.Archive));
         pin2Item = otherItem.addSubItem(pin2, R.drawable.msg_pin, LocaleController.getString(R.string.DialogPin));
         addToFolderItem = otherItem.addSubItem(add_to_folder, R.drawable.msg_addfolder, LocaleController.getString(R.string.FilterAddTo));
+        addToFeedItem = otherItem.addSubItem(add_to_feed, R.drawable.msg_channel, LocaleController.getString(R.string.FeedAdd));
         removeFromFolderItem = otherItem.addSubItem(remove_from_folder, R.drawable.msg_removefolder, LocaleController.getString(R.string.FilterRemoveFrom));
         readItem = otherItem.addSubItem(read, R.drawable.msg_markread, LocaleController.getString(R.string.MarkAsRead));
         clearItem = otherItem.addSubItem(clear, R.drawable.msg_clear, LocaleController.getString(R.string.ClearHistory));
@@ -8665,6 +8671,17 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             previewMenu[0].addView(markAsUnreadItem);
         }
 
+        if (FeedController.getInstance(currentAccount).canAdd(dialogId)) {
+            ActionBarMenuSubItem addToFeedItem = new ActionBarMenuSubItem(getParentActivity(), false, false);
+            addToFeedItem.setTextAndIcon(LocaleController.getString(R.string.FeedAdd), R.drawable.msg_channel);
+            addToFeedItem.setMinimumWidth(160);
+            addToFeedItem.setOnClickListener(e -> {
+                finishPreviewFragment();
+                AndroidUtilities.runOnUIThread(() -> showAddToFeed(dialogIdArray), 100);
+            });
+            previewMenu[0].addView(addToFeedItem);
+        }
+
         final boolean[] hasPinAction = new boolean[1];
         hasPinAction[0] = true;
         TLRPC.Dialog dialog = getMessagesController().dialogs_dict.get(dialogId);
@@ -10116,6 +10133,9 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                 addToFolderItem.setVisibility(View.GONE);
             }
         }
+        if (addToFeedItem != null) {
+            addToFeedItem.setVisibility(canAddToFeed(selectedDialogs) ? View.VISIBLE : View.GONE);
+        }
         if (muteItem != null) {
             if (canUnmuteCount != 0) {
                 muteItem.setIcon(R.drawable.msg_unmute);
@@ -10412,6 +10432,49 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     }
 
     private AnimatorSet doneItemAnimator;
+
+    private boolean canAddToFeed(ArrayList<Long> dialogIds) {
+        for (int i = 0; i < dialogIds.size(); i++) {
+            if (!FeedController.getInstance(currentAccount).canAdd(dialogIds.get(i))) {
+                return false;
+            }
+        }
+        return !dialogIds.isEmpty();
+    }
+
+    /** Choosing a folder of the feed for the channels, as for the folders of chats. */
+    private void showAddToFeed(ArrayList<Long> dialogIds) {
+        if (getParentActivity() == null) {
+            return;
+        }
+        final FeedController feed = FeedController.getInstance(currentAccount);
+        if (feed.getFolders().isEmpty()) {
+            presentFragment(FilterCreateActivity.ofFeed(null, dialogIds));
+            hideActionMode(true);
+            return;
+        }
+        final FiltersListBottomSheet sheet = new FiltersListBottomSheet(this, dialogIds, feed.getFolders());
+        sheet.setDelegate((filter, checked) -> {
+            if (filter == null) {
+                presentFragment(FilterCreateActivity.ofFeed(null, dialogIds));
+            } else {
+                final int count;
+                if (checked) {
+                    count = dialogIds.size();
+                    feed.removeFromFolder(filter, dialogIds);
+                } else {
+                    count = FiltersListBottomSheet.getDialogsCount(this, filter, dialogIds, true, false).size();
+                    feed.addToFolder(filter, dialogIds);
+                }
+                final UndoView undoView = getUndoView();
+                if (undoView != null) {
+                    undoView.showWithAction(dialogIds.size() == 1 ? dialogIds.get(0) : 0, checked ? UndoView.ACTION_REMOVED_FROM_FOLDER : UndoView.ACTION_ADDED_TO_FOLDER, count, filter, null, null);
+                }
+            }
+            hideActionMode(true);
+        });
+        showDialog(sheet);
+    }
 
     private void showDoneItem(boolean show) {
         animatorDoneButtonVisible.setValue(show, true);

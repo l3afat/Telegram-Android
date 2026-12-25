@@ -11,6 +11,7 @@ package org.telegram.ui;
 import static org.telegram.messenger.LocaleController.formatString;
 import static org.telegram.messenger.LocaleController.getString;
 
+import org.telegram.messenger.FeedController;
 import org.telegram.messenger.FileLog;
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
@@ -110,6 +111,8 @@ public class UsersSelectActivity extends BaseFragment implements NotificationCen
     AnimatedAvatarContainer animatedAvatarContainer;
 
     public boolean noChatTypes;
+    /** channels for a folder of the feed */
+    public boolean feedChannels;
     public boolean allowSelf;
     public boolean allowBots;
     public boolean doNotNewChats;
@@ -462,7 +465,7 @@ public class UsersSelectActivity extends BaseFragment implements NotificationCen
         actionBar.setAllowOverlayTitle(true);
         if (type == TYPE_FILTER || type == TYPE_PRIVATE) {
             if (isInclude) {
-                actionBar.setTitle(getString(R.string.FilterAlwaysShow));
+                actionBar.setTitle(getString(feedChannels ? R.string.FeedAddChannels : R.string.FilterAlwaysShow));
             } else {
                 actionBar.setTitle(getString(R.string.FilterNeverShow));
             }
@@ -786,7 +789,9 @@ public class UsersSelectActivity extends BaseFragment implements NotificationCen
                     GroupCreateSpan span = selectedContacts.get(id);
                     spansContainer.removeSpan(span);
                 } else {
-                    if (!(object instanceof String) && (!getUserConfig().isPremium() && selectedCount >= MessagesController.getInstance(currentAccount).config.dialogFiltersChatsLimitDefault.get()) || selectedCount >= MessagesController.getInstance(currentAccount).config.dialogFiltersChatsLimitPremium.get()) {
+                    if (feedChannels) {
+                        // no limit: folders of the feed are not stored on the server
+                    } else if (!(object instanceof String) && (!getUserConfig().isPremium() && selectedCount >= MessagesController.getInstance(currentAccount).config.dialogFiltersChatsLimitDefault.get()) || selectedCount >= MessagesController.getInstance(currentAccount).config.dialogFiltersChatsLimitPremium.get()) {
                         LimitReachedBottomSheet limitReachedBottomSheet = new LimitReachedBottomSheet(this, context, LimitReachedBottomSheet.TYPE_CHATS_IN_FOLDER, currentAccount, null);
                         limitReachedBottomSheet.setCurrentValue(selectedCount);
                         showDialog(limitReachedBottomSheet);
@@ -1042,7 +1047,9 @@ public class UsersSelectActivity extends BaseFragment implements NotificationCen
     }
 
     private void updateHint() {
-        if (type == TYPE_FILTER) {
+        if (feedChannels) {
+            actionBar.setSubtitle(selectedCount == 0 ? null : LocaleController.formatPluralString("Channels", selectedCount));
+        } else if (type == TYPE_FILTER) {
             int limit = getUserConfig().isPremium() ? getMessagesController().config.dialogFiltersChatsLimitPremium.get() : getMessagesController().config.dialogFiltersChatsLimitDefault.get();
             if (selectedCount == 0) {
                 actionBar.setSubtitle(formatString("MembersCountZero", R.string.MembersCountZero, LocaleController.formatPluralString("Chats", limit)));
@@ -1113,6 +1120,9 @@ public class UsersSelectActivity extends BaseFragment implements NotificationCen
                 if (DialogObject.isEncryptedDialog(dialog.id)) {
                     continue;
                 }
+                if (feedChannels && !FeedController.getInstance(currentAccount).canAdd(dialog.id)) {
+                    continue;
+                }
                 if (DialogObject.isUserDialog(dialog.id)) {
                     TLRPC.User user = getMessagesController().getUser(dialog.id);
                     if (user != null) {
@@ -1135,12 +1145,17 @@ public class UsersSelectActivity extends BaseFragment implements NotificationCen
                     }
                 }
             }
-            if (!hasSelf && allowSelf) {
+            if (!hasSelf && allowSelf && !feedChannels) {
                 TLRPC.User user = getMessagesController().getUser(getUserConfig().clientUserId);
                 contacts.add(0, user);
             }
 
-            searchAdapterHelper = new SearchAdapterHelper(false);
+            searchAdapterHelper = new SearchAdapterHelper(false) {
+                @Override
+                protected boolean filter(TLObject obj) {
+                    return !feedChannels || obj instanceof TLRPC.Chat && FeedController.canAdd((TLRPC.Chat) obj);
+                }
+            };
             searchAdapterHelper.setAllowGlobalResults(false);
             searchAdapterHelper.setDelegate((searchId) -> {
                 if (searchRunnable == null && !searchAdapterHelper.isSearchInProgress()) {

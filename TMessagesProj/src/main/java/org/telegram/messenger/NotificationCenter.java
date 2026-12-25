@@ -393,6 +393,9 @@ public class NotificationCenter {
     public static final int communityPendingRequestsUpdate = totalEvents++;
     public static final int communitySwitchedCollapsed = totalEvents++;
     public static final int aiChatStyleUpdated = totalEvents++; // [AI-ALWAYS] args: dialogId
+    public static final int feedFoldersUpdated = totalEvents++;
+    public static final int feedUnreadUpdated = totalEvents++;
+    public static final int feedPostsHidden = totalEvents++; // args: dialogId, fromId (exclusive), toId (inclusive)
 
     public static boolean alreadyLogged;
 

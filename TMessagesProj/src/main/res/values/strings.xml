@@ -12175,4 +12175,10 @@
     <string name="AdsInfoCompactLaunchTitle">Easy to Launch</string>
     <string name="AdsInfoCompactLaunchText">Anyone can launch ads — even with minimal budgets.</string>
     <string name="AdsInfoCompactButton">Launch your Ad</string>
+    <string name="FeedTitle">Лента</string>
+    <string name="FeedAdd">В ленту</string>
+    <string name="FeedAddChannels">Добавить каналы</string>
+    <string name="FeedFolderInfo">Выберите каналы, посты из которых будут показаны в этой папке.</string>
+    <string name="FeedNoFolders">Создайте папку и добавьте в неё каналы: их новые посты будут появляться здесь.</string>
+    <string name="FeedNoChannels">В этой папке пока нет каналов. Добавьте их, и новые посты будут появляться здесь.</string>
 </resources>

@@ -1,5 +1,7 @@
 package org.telegram.messenger;
 
+import androidx.collection.LongSparseArray;
+
 import org.telegram.tgnet.TLRPC;
 import org.telegram.tgnet.tl.TL_stories;
 import org.telegram.tgnet.tl.TL_update;
@@ -58,9 +60,34 @@ public class ChatMessagesMetadataController {
                     }
                 }
             }
-            loadReactionsForMessages(chatActivity.getDialogId(), reactionsToCheck);
-            loadExtendedMediaForMessages(chatActivity.getDialogId(), extendedMediaToCheck);
+            if (chatActivity.isFeed()) {
+                loadByDialogs(reactionsToCheck, this::loadReactionsForMessages);
+                loadByDialogs(extendedMediaToCheck, this::loadExtendedMediaForMessages);
+            } else {
+                loadReactionsForMessages(chatActivity.getDialogId(), reactionsToCheck);
+                loadExtendedMediaForMessages(chatActivity.getDialogId(), extendedMediaToCheck);
+            }
             loadStoriesForMessages(chatActivity.getDialogId(), storiesToCheck);
+        }
+    }
+
+    private interface Loader {
+        void load(long dialogId, ArrayList<MessageObject> messages);
+    }
+
+    /** The feed shows posts of several channels, each of them is asked about its own. */
+    private static void loadByDialogs(ArrayList<MessageObject> messages, Loader loader) {
+        final LongSparseArray<ArrayList<MessageObject>> byDialog = new LongSparseArray<>();
+        for (int i = 0; i < messages.size(); i++) {
+            final long dialogId = messages.get(i).getDialogId();
+            ArrayList<MessageObject> dialogMessages = byDialog.get(dialogId);
+            if (dialogMessages == null) {
+                byDialog.put(dialogId, dialogMessages = new ArrayList<>());
+            }
+            dialogMessages.add(messages.get(i));
+        }
+        for (int i = 0; i < byDialog.size(); i++) {
+            loader.load(byDialog.keyAt(i), byDialog.valueAt(i));
         }
     }
 
@@ -117,7 +144,7 @@ public class ChatMessagesMetadataController {
             });
             extendedMediaRequests.add(reqId);
         }
-        if (extendedMediaRequests.size() > 10) {
+        if (extendedMediaRequests.size() > (chatActivity.isFeed() ? 25 : 10)) {
             chatActivity.getConnectionsManager().cancelRequest(extendedMediaRequests.remove(0), false);
         }
     }
@@ -144,7 +171,7 @@ public class ChatMessagesMetadataController {
             }
         });
         reactionsRequests.add(reqId);
-        if (reactionsRequests.size() > 5) {
+        if (reactionsRequests.size() > (chatActivity.isFeed() ? 25 : 5)) {
             chatActivity.getConnectionsManager().cancelRequest(reactionsRequests.remove(0), true);
         }
     }
@@ -165,7 +192,7 @@ public class ChatMessagesMetadataController {
             }
         });
         extendedMediaRequests.add(reqId);
-        if (extendedMediaRequests.size() > 10) {
+        if (extendedMediaRequests.size() > (chatActivity.isFeed() ? 25 : 10)) {
             chatActivity.getConnectionsManager().cancelRequest(extendedMediaRequests.remove(0), false);
         }
     }

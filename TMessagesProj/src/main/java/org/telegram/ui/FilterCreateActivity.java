@@ -53,6 +53,7 @@ import org.telegram.messenger.BotWebViewVibrationEffect;
 import org.telegram.messenger.ChatObject;
 import org.telegram.messenger.DialogObject;
 import org.telegram.messenger.Emoji;
+import org.telegram.messenger.FeedController;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MessageObject;
@@ -126,6 +127,8 @@ public class FilterCreateActivity extends BaseFragment {
     private boolean nameChangedManually;
 
     private MessagesController.DialogFilter filter;
+    /** a folder of the feed: only channels, kept on this device */
+    private boolean isFeed;
     private boolean creatingNew;
     private boolean doNotCloseWhenSave;
     private CharSequence newFilterName;
@@ -192,16 +195,30 @@ public class FilterCreateActivity extends BaseFragment {
     }
 
     public FilterCreateActivity(MessagesController.DialogFilter dialogFilter, ArrayList<Long> alwaysShow) {
+        this(dialogFilter, alwaysShow, false);
+    }
+
+    public static FilterCreateActivity ofFeed(MessagesController.DialogFilter dialogFilter, ArrayList<Long> channels) {
+        return new FilterCreateActivity(dialogFilter, channels, true);
+    }
+
+    private FilterCreateActivity(MessagesController.DialogFilter dialogFilter, ArrayList<Long> alwaysShow, boolean feed) {
         super();
+        isFeed = feed;
         filter = dialogFilter;
         if (filter == null) {
             filter = new MessagesController.DialogFilter();
-            filter.id = 2;
-            while (getMessagesController().dialogFiltersById.get(filter.id) != null) {
-                filter.id++;
+            if (isFeed) {
+                filter.id = FeedController.getInstance(currentAccount).getNewFolderId();
+                filter.color = -1;
+            } else {
+                filter.id = 2;
+                while (getMessagesController().dialogFiltersById.get(filter.id) != null) {
+                    filter.id++;
+                }
+                filter.color = (int) (Math.random() * 8);
             }
             filter.name = "";
-            filter.color = (int) (Math.random() * 8);
             creatingNew = true;
         }
         TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
@@ -297,7 +314,7 @@ public class FilterCreateActivity extends BaseFragment {
         items.add(ItemInner.asEdit());
         items.add(ItemInner.asShadow(null));
         items.add(ItemInner.asHeader(LocaleController.getString(R.string.FilterInclude)));
-        items.add(ItemInner.asButton(R.drawable.msg2_chats_add, LocaleController.getString(R.string.FilterAddChats), false).whenClicked(v -> selectChatsFor(true)));
+        items.add(ItemInner.asButton(R.drawable.msg2_chats_add, LocaleController.getString(isFeed ? R.string.FeedAddChannels : R.string.FilterAddChats), false).whenClicked(v -> selectChatsFor(true)));
 
         if ((newFilterFlags & MessagesController.DIALOG_FILTER_FLAG_CONTACTS) != 0) {
             items.add(ItemInner.asChat(true, LocaleController.getString(R.string.FilterContacts), "contacts", MessagesController.DIALOG_FILTER_FLAG_CONTACTS));
@@ -330,8 +347,8 @@ public class FilterCreateActivity extends BaseFragment {
                 );
             }
         }
-        items.add(ItemInner.asShadow(LocaleController.getString(R.string.FilterIncludeInfo)));
-        if (!filter.isChatlist()) {
+        items.add(ItemInner.asShadow(LocaleController.getString(isFeed ? R.string.FeedFolderInfo : R.string.FilterIncludeInfo)));
+        if (!filter.isChatlist() && !isFeed) {
             items.add(ItemInner.asHeader(LocaleController.getString(R.string.FilterExclude)));
             items.add(ItemInner.asButton(R.drawable.msg2_chats_add, LocaleController.getString(R.string.FilterRemoveChats), false).whenClicked(v -> selectChatsFor(false)));
             if ((newFilterFlags & MessagesController.DIALOG_FILTER_FLAG_EXCLUDE_MUTED) != 0) {
@@ -361,13 +378,15 @@ public class FilterCreateActivity extends BaseFragment {
             items.add(ItemInner.asShadow(LocaleController.getString(R.string.FilterExcludeInfo)));
         }
 
-        if (getMessagesController().folderTags || !getUserConfig().isPremium()) {
+        if (!isFeed && (getMessagesController().folderTags || !getUserConfig().isPremium())) {
             items.add(new ItemInner(VIEW_TYPE_HEADER_COLOR_PREVIEW, false));
             items.add(new ItemInner(VIEW_TYPE_COLOR, false));
             items.add(ItemInner.asShadow(LocaleController.getString(R.string.FolderTagColorInfo)));
         }
 
-        if (invites.isEmpty()) {
+        if (isFeed) {
+            // a folder of the feed can't be shared: it exists only on this device
+        } else if (invites.isEmpty()) {
             items.add(ItemInner.asHeader(LocaleController.getString(R.string.FilterShareFolder), true));
             items.add(ItemInner.asButton(R.drawable.msg2_link2, LocaleController.getString(R.string.FilterShareFolderButton), false));
             items.add(ItemInner.asShadow(LocaleController.getString(R.string.FilterInviteLinksHintNew)));
@@ -818,6 +837,11 @@ public class FilterCreateActivity extends BaseFragment {
             builder.setMessage(LocaleController.getString(R.string.FilterDeleteAlert));
             builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
             builder.setPositiveButton(LocaleController.getString(R.string.Delete), (dialog, which) -> {
+                if (isFeed) {
+                    FeedController.getInstance(currentAccount).removeFolder(filter);
+                    finishFragment();
+                    return;
+                }
                 AlertDialog progressDialog = null;
                 if (getParentActivity() != null) {
                     progressDialog = new AlertDialog(getParentActivity(), AlertDialog.ALERT_TYPE_SPINNER);
@@ -881,8 +905,18 @@ public class FilterCreateActivity extends BaseFragment {
     private void selectChatsFor(boolean include) {
         ArrayList<Long> arrayList = include ? newAlwaysShow : newNeverShow;
         UsersSelectActivity fragment = new UsersSelectActivity(include, arrayList, newFilterFlags);
-        fragment.noChatTypes = filter.isChatlist();
+        fragment.noChatTypes = filter.isChatlist() || isFeed;
+        fragment.feedChannels = isFeed;
         fragment.setDelegate((ids, flags) -> {
+            if (isFeed) {
+                // channels that aren't loaded yet have no chip on that screen
+                for (int a = 0; a < newAlwaysShow.size(); a++) {
+                    final Long did = newAlwaysShow.get(a);
+                    if (getMessagesController().getChat(-did) == null && !ids.contains(did)) {
+                        ids.add(did);
+                    }
+                }
+            }
             newFilterFlags = flags;
             if (include) {
                 onUpdate(true, newAlwaysShow, ids);
@@ -1077,6 +1111,20 @@ public class FilterCreateActivity extends BaseFragment {
     private void save(boolean progress, Runnable after) {
         final CharSequence[] parsedTitle = new CharSequence[] { newFilterName };
         final ArrayList<TLRPC.MessageEntity> entities = getMediaDataController().getEntities(parsedTitle, false);
+        if (isFeed) {
+            filter.name = parsedTitle[0].toString();
+            filter.entities = entities;
+            filter.title_noanimate = !newFilterAnimations;
+            filter.alwaysShow = new ArrayList<>(newAlwaysShow);
+            FeedController.getInstance(currentAccount).saveFolder(filter);
+            hasUserChanged = false;
+            creatingNew = false;
+            checkDoneButton(true);
+            if (after != null) {
+                after.run();
+            }
+            return;
+        }
         saveFilterToServer(filter, newFilterFlags, parsedTitle[0].toString(), entities, !newFilterAnimations, newFilterColor, newAlwaysShow, newNeverShow, newPinned, creatingNew, false, hasUserChanged, true, progress, this, () -> {
 
             hasUserChanged = false;

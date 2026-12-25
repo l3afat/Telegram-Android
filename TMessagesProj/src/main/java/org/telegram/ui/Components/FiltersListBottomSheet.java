@@ -87,14 +87,21 @@ public class FiltersListBottomSheet extends BottomSheet implements NotificationC
 
     private final ArrayList<Long> selectedDialogs;
     private final DialogsActivity fragment;
+    private final boolean isFeed;
 
     public FiltersListBottomSheet(DialogsActivity baseFragment, ArrayList<Long> selectedDialogs) {
+        this(baseFragment, selectedDialogs, null);
+    }
+
+    /** @param feedFolders the folders of the feed, null for the folders of chats */
+    public FiltersListBottomSheet(DialogsActivity baseFragment, ArrayList<Long> selectedDialogs, ArrayList<MessagesController.DialogFilter> feedFolders) {
         super(baseFragment.getParentActivity(), false);
         fixNavigationBar();
         this.selectedDialogs = selectedDialogs;
         this.fragment = baseFragment;
+        this.isFeed = feedFolders != null;
 //        dialogFilters = getCanAddDialogFilters(baseFragment, selectedDialogs);
-        dialogFilters = new ArrayList<>(baseFragment.getMessagesController().dialogFilters);
+        dialogFilters = new ArrayList<>(isFeed ? feedFolders : baseFragment.getMessagesController().dialogFilters);
         for (int i = 0; i < dialogFilters.size(); ++i) {
             if (dialogFilters.get(i).isDefault()) {
                 dialogFilters.remove(i);
@@ -408,7 +415,7 @@ public class FiltersListBottomSheet extends BottomSheet implements NotificationC
         @Override
         public int getItemCount() {
             int count = dialogFilters.size();
-            if (count < 10) {
+            if (count < 10 || isFeed) {
                 count++;
             }
             return count;
@@ -463,7 +470,7 @@ public class FiltersListBottomSheet extends BottomSheet implements NotificationC
                 boolean isChecked = true;
                 for (int i = 0; i < selectedDialogs.size(); ++i) {
                     long did = selectedDialogs.get(i);
-                    if (!filter.includesDialog(AccountInstance.getInstance(currentAccount), did)) {
+                    if (isFeed ? !filter.alwaysShow.contains(did) : !filter.includesDialog(AccountInstance.getInstance(currentAccount), did)) {
                         isChecked = false;
                     }
                 }
