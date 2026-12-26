@@ -12378,6 +12378,9 @@ public class ChatActivity extends BaseFragment implements
                     args.putBoolean("canSelectTopics", true);
                     final DialogsActivity fragment = new DialogsActivity(args);
                     fragment.setDelegate(ChatActivity.this);
+                    if (forward) {
+                        fragment.setForwardMessages(getMessagesToForward());
+                    }
                     presentFragment(fragment);
                 }
             }
@@ -13580,6 +13583,7 @@ public class ChatActivity extends BaseFragment implements
         args.putBoolean("canSelectTopics", true);
         DialogsActivity fragment = new DialogsActivity(args);
         fragment.setDelegate(ChatActivity.this);
+        fragment.setForwardMessages(getMessagesToForward());
         presentFragment(fragment);
     }
 
@@ -16180,6 +16184,15 @@ public class ChatActivity extends BaseFragment implements
         showFieldPanel(show, null, null, messageObjectsToForward, null, true, 0, null, false, 0, true);
     }
 
+    /** With what was chosen for the name and the captions in the list of chats. */
+    public void showFieldPanelForForward(DialogsActivity fragment, ArrayList<MessageObject> messageObjectsToForward) {
+        forwardOptionsFragment = fragment;
+        showFieldPanelForForward(true, messageObjectsToForward);
+        forwardOptionsFragment = null;
+    }
+
+    private DialogsActivity forwardOptionsFragment;
+
     public void showFieldPanelForReply(MessageObject messageObjectToReply) {
         showFieldPanel(true, messageObjectToReply, null, null, null, true, 0, null, false, 0, true);
     }
@@ -16632,6 +16645,10 @@ public class ChatActivity extends BaseFragment implements
                     messagePreviewParams.attach(forwardingPreviewView);
                 }
                 messagePreviewParams.updateForward(messageObjectsToForward, dialog_id);
+                if (forwardOptionsFragment != null) {
+                    messagePreviewParams.hideForwardSendersName = forwardOptionsFragment.hideForwardSender(messageObjectsToForward);
+                    messagePreviewParams.hideCaption = forwardOptionsFragment.hideForwardCaption(messageObjectsToForward);
+                }
                 if (messagePreviewParams.isEmpty() && editingMessageObject == null) {
                     messagePreviewParams = null;
                 }
@@ -36038,6 +36055,7 @@ public class ChatActivity extends BaseFragment implements
                 args.putBoolean("canSelectTopics", true);
                 DialogsActivity fragment = new DialogsActivity(args);
                 fragment.setDelegate(this);
+                fragment.setForwardMessages(getMessagesToForward());
                 presentFragment(fragment);
                 break;
             }
@@ -37077,11 +37095,7 @@ public class ChatActivity extends BaseFragment implements
         }
     }
 
-    @Override
-    public boolean didSelectDialogs(DialogsActivity fragment, ArrayList<MessagesStorage.TopicKey> dids, CharSequence message, boolean param, boolean notify, int scheduleDate, int scheduleRepeatPeriod, TopicsFragment topicsFragment) {
-        if ((messagePreviewParams == null && (!fragment.isQuote || replyingMessageObject == null) || fragment.isQuote && replyingMessageObject == null) && forwardingMessage == null && selectedMessagesIds[0].size() == 0 && selectedMessagesIds[1].size() == 0) {
-            return false;
-        }
+    private ArrayList<MessageObject> getMessagesToForward() {
         ArrayList<MessageObject> fmessages = new ArrayList<>();
         if (forwardingMessage != null) {
             if (forwardingMessageGroup != null) {
@@ -37105,6 +37119,15 @@ public class ChatActivity extends BaseFragment implements
                 }
             }
         }
+        return fmessages;
+    }
+
+    @Override
+    public boolean didSelectDialogs(DialogsActivity fragment, ArrayList<MessagesStorage.TopicKey> dids, CharSequence message, boolean param, boolean notify, int scheduleDate, int scheduleRepeatPeriod, TopicsFragment topicsFragment) {
+        if ((messagePreviewParams == null && (!fragment.isQuote || replyingMessageObject == null) || fragment.isQuote && replyingMessageObject == null) && forwardingMessage == null && selectedMessagesIds[0].size() == 0 && selectedMessagesIds[1].size() == 0) {
+            return false;
+        }
+        ArrayList<MessageObject> fmessages = getMessagesToForward();
         for (int j = 0; j < dids.size(); j++) {
             TLRPC.Chat chat = getMessagesController().getChat(-dids.get(j).dialogId);
             if (chat != null) {
@@ -37151,7 +37174,7 @@ public class ChatActivity extends BaseFragment implements
                         params.suggestionParams = messageSuggestionParams;
                         getSendMessagesHelper().sendMessage(params);
                     }
-                    getSendMessagesHelper().sendMessage(fmessages, did, MessagePreviewParams.hideSenderByDefault(fmessages), MessagePreviewParams.hideCaptionByDefault(fmessages), notify, scheduleDate, scheduleRepeatPeriod, null, -1, price == null ? 0 : price, getSendMonoForumPeerId(), getSendMessageSuggestionParams());
+                    getSendMessagesHelper().sendMessage(fmessages, did, fragment.hideForwardSender(fmessages), fragment.hideForwardCaption(fmessages), notify, scheduleDate, scheduleRepeatPeriod, null, -1, price == null ? 0 : price, getSendMonoForumPeerId(), getSendMessageSuggestionParams());
                 }
                 fragment.finishFragment();
                 createUndoView();
@@ -37238,7 +37261,7 @@ public class ChatActivity extends BaseFragment implements
                         };
                         chatActivity.showFieldPanelForReplyQuote(replyingMessageObject, replyingQuote);
                     } else {
-                        chatActivity.showFieldPanelForForward(true, fmessages);
+                        chatActivity.showFieldPanelForForward(fragment, fmessages);
                     }
                     if (chatActivity.getDialogId() == getDialogId() && !AndroidUtilities.isTablet()) {
                         removeSelfFromStack();
@@ -37266,7 +37289,7 @@ public class ChatActivity extends BaseFragment implements
                 if (fragment.isQuote && replyingMessageObject != null) {
                     showFieldPanelForReplyQuote(replyingMessageObject, replyingQuote);
                 } else {
-                    showFieldPanelForForward(true, fmessages);
+                    showFieldPanelForForward(fragment, fmessages);
                 }
                 if (AndroidUtilities.isTablet()) {
                     hideActionMode();

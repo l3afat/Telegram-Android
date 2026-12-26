@@ -3142,6 +3142,7 @@ public class AudioPlayerAlert extends BottomSheet implements NotificationCenter.
             fmessages.add(messageObject);
             document = null;
         }
+        fragment.setForwardMessages(fmessages);
         fragment.setDelegate((fragment1, dids, message, param, notify, scheduleDate, scheduleRepeatPeriod, topicsFragment) -> {
             if (dids.size() > 1 || dids.get(0).dialogId == UserConfig.getInstance(currentAccount).getClientUserId() || message != null || fmessages == null) {
                 for (int a = 0; a < dids.size(); a++) {
@@ -3150,7 +3151,7 @@ public class AudioPlayerAlert extends BottomSheet implements NotificationCenter.
                         SendMessagesHelper.getInstance(currentAccount).sendMessage(SendMessagesHelper.SendMessageParams.of(message.toString(), did, null, null, null, true, null, null, null, true, 0, 0, null, false));
                     }
                     if (fmessages != null) {
-                        SendMessagesHelper.getInstance(currentAccount).sendMessage(fmessages, did, MessagePreviewParams.hideSenderByDefault(fmessages), MessagePreviewParams.hideCaptionByDefault(fmessages), true, 0, 0);
+                        SendMessagesHelper.getInstance(currentAccount).sendMessage(fmessages, did, fragment1.hideForwardSender(fmessages), fragment1.hideForwardCaption(fmessages), true, 0, 0);
                     } else {
                         SendMessagesHelper.getInstance(currentAccount).sendMessage(SendMessagesHelper.SendMessageParams.of(document, null, messageObject.messageOwner.attachPath, did, null, null, null, null, null, null, notify, scheduleDate, 0, 0, savedMusicList, null, false, false));
                     }
@@ -3188,7 +3189,7 @@ public class AudioPlayerAlert extends BottomSheet implements NotificationCenter.
                     ForumUtilities.applyTopic(chatActivity, topicKey);
                 }
                 if (parentActivity.presentFragment(chatActivity, true, false)) {
-                    chatActivity.showFieldPanelForForward(true, fmessages);
+                    chatActivity.showFieldPanelForForward(fragment1, fmessages);
                     if (topicKey.topicId != 0) {
                         fragment1.removeSelfFromStack();
                     }

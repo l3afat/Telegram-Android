@@ -12223,5 +12223,7 @@
     <string name="FeedMediaPolls">Опросы</string>
     <string name="FeedFilterButtons">Скрывать посты с кнопками</string>
     <string name="FeedFilterButtonsInfo">Посты, под которыми автор добавил хотя бы одну кнопку, не попадут в ленту. Реакции и комментарии кнопками не считаются.</string>
+    <string name="ForwardShowNameAndText">Показать имя и текст</string>
+    <string name="ForwardHideNameAndText">Скрыть имя и текст</string>
     <string name="FeedFilterExceptionsInfo">На эти каналы фильтр не действует.</string>
 </resources>

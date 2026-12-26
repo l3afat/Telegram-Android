@@ -122,6 +122,7 @@ import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MediaController;
 import org.telegram.messenger.MediaDataController;
 import org.telegram.messenger.MessageObject;
+import org.telegram.messenger.MessagePreviewParams;
 import org.telegram.messenger.VideoEditedInfo;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.MessagesStorage;
@@ -237,6 +238,7 @@ import org.telegram.ui.Components.ForegroundColorSpanThemable;
 import org.telegram.ui.Components.Forum.ForumUtilities;
 import org.telegram.ui.Components.FragmentContextView;
 import org.telegram.ui.Components.ItemOptions;
+import org.telegram.ui.Components.MessagePreviewView;
 import org.telegram.ui.Components.JoinGroupAlert;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.MediaActivity;
@@ -8039,6 +8041,8 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                     DialogsActivity dialogsFragment = new DialogsActivity(bundle);
                     dialogsFragment.parentForwardDialogFragment = this;
                     dialogsFragment.setDelegate(delegate);
+                    dialogsFragment.forwardMessages = forwardMessages;
+                    dialogsFragment.forwardHidden = forwardHidden;
                     presentFragment(dialogsFragment);
                 } else if (canSelectTopics && (getMessagesController().isForum(dialogId) && !isBotForumWithEmptyTopics(dialogId) || getMessagesController().isMonoForumWithManageRights(dialogId))) {
                     Bundle bundle = new Bundle();
@@ -11588,6 +11592,23 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         delegate = dialogsActivityDelegate;
     }
 
+    private ArrayList<MessageObject> forwardMessages;
+    /** What the user has chosen for the name and the captions, null for the defaults. */
+    private Boolean forwardHidden;
+
+    /** With them the menu of the send button has the item for the sender's name and the captions. */
+    public void setForwardMessages(ArrayList<MessageObject> messages) {
+        forwardMessages = messages;
+    }
+
+    public boolean hideForwardSender(ArrayList<MessageObject> messages) {
+        return forwardHidden != null ? forwardHidden : MessagePreviewParams.hideSenderByDefault(messages);
+    }
+
+    public boolean hideForwardCaption(ArrayList<MessageObject> messages) {
+        return forwardHidden != null ? forwardHidden && MessagePreviewParams.hasCaption(messages) : MessagePreviewParams.hideCaptionByDefault(messages);
+    }
+
     public void setSharedMedia(ArrayList<MediaController.PhotoEntry> entries, CharSequence initialCaption) {
         if (entries == null || entries.isEmpty()) {
             sharedMediaEntries = null;
@@ -12224,7 +12245,24 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         }
         final boolean multipleMedia = sharedMediaEntries != null && sharedMediaEntries.size() > 1;
 
-        ItemOptions.makeOptions(this, view)
+        final ItemOptions options = ItemOptions.makeOptions(this, view);
+        if (forwardMessages != null && !forwardMessages.isEmpty() && MessagePreviewParams.canHideSender(forwardMessages)) {
+            // the button of the forwarding options in a chat; the menu stays open
+            final boolean hasCaption = MessagePreviewParams.hasCaption(forwardMessages);
+            final MessagePreviewView.ToggleButton senderButton = new MessagePreviewView.ToggleButton(
+                getContext(),
+                R.raw.name_hide, getString(hasCaption ? R.string.ForwardShowNameAndText : R.string.ShowSendersName),
+                R.raw.name_show, getString(hasCaption ? R.string.ForwardHideNameAndText : R.string.HideSendersName),
+                getResourceProvider()
+            );
+            senderButton.setState(hideForwardSender(forwardMessages), false);
+            senderButton.setOnClickListener(v -> {
+                forwardHidden = !hideForwardSender(forwardMessages);
+                senderButton.setState(forwardHidden, true);
+            });
+            options.addView(senderButton, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
+        }
+        options
             .addIf(canSendDocs, R.drawable.msg_sendfile, LocaleController.getString(multipleMedia ? R.string.SendAsFiles : R.string.SendAsFile), () -> {
                 this.forceDocument = true;
                 if (delegate == null || selectedDialogs.isEmpty()) {

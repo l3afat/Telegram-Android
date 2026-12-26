@@ -399,8 +399,14 @@ public class MessagePreviewParams {
             } else if (!ChatObject.isChannelAndNotMegaGroup(MessagesController.getInstance(account).getChat(-fromDialogId))) {
                 return false;
             }
-            // the same limit as in MessagePreviewView
-            if (messageObject.type == MessageObject.TYPE_ARTICLE && !UserConfig.getInstance(account).isPremium()) {
+        }
+        return canHideSender(messages);
+    }
+
+    /** The same limit as in MessagePreviewView. */
+    public static boolean canHideSender(ArrayList<MessageObject> messages) {
+        for (int i = 0; messages != null && i < messages.size(); ++i) {
+            if (messages.get(i).type == MessageObject.TYPE_ARTICLE && !UserConfig.getInstance(messages.get(i).currentAccount).isPremium()) {
                 return false;
             }
         }
