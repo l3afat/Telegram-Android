@@ -778,7 +778,7 @@ public class LocationController extends BaseController implements NotificationCe
     // startService fails silently in background (after a process restart or a service timeout), so the sharing
     // would stay in UI without updates and expiration checks; restart the service once the app is visible
     public static void onAppResumed() {
-        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+        for (int a = 0; a < UserConfig.getSlotsCount(); a++) {
             if (!UserConfig.getInstance(a).isClientActivated()) {
                 continue;
             }
@@ -970,7 +970,7 @@ public class LocationController extends BaseController implements NotificationCe
 
     public static int getLocationsCount() {
         int count = 0;
-        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+        for (int a = 0; a < UserConfig.getSlotsCount(); a++) {
             count += LocationController.getInstance(a).sharingLocationsUI.size();
         }
         return count;

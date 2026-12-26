@@ -6,6 +6,7 @@
  * Copyright Nikolai Kudashov, 2015-2018.
  */
 
+#include <atomic>
 #include <cassert>
 #include <cstdlib>
 #include <sys/eventfd.h>
@@ -17,6 +18,7 @@
 #include <openssl/rand.h>
 #include <zlib.h>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <cinttypes>
 #include "ConnectionsManager.h"
@@ -45,6 +47,9 @@ jmethodID jclass_ByteBuffer_allocateDirect = nullptr;
 #endif
 
 static bool done = false;
+static std::atomic<ConnectionsManager *> instances[MAX_ACCOUNT_COUNT];
+static std::mutex instancesMutex;
+static ConnectiosManagerDelegate *defaultDelegate = nullptr;
 
 ConnectionsManager::ConnectionsManager(int32_t instance) {
     instanceNum = instance;
@@ -138,24 +143,21 @@ ConnectionsManager::~ConnectionsManager() {
 }
 
 ConnectionsManager& ConnectionsManager::getInstance(int32_t instanceNum) {
-    switch (instanceNum) {
-        case 0:
-            static ConnectionsManager instance0(0);
-            return instance0;
-        case 1:
-            static ConnectionsManager instance1(1);
-            return instance1;
-        case 2:
-            static ConnectionsManager instance2(2);
-            return instance2;
-        case 3:
-            static ConnectionsManager instance3(3);
-            return instance3;
-        case 4:
-        default:
-            static ConnectionsManager instance4(4);
-            return instance4;
+    // an instance is created on the first use: most of the accounts are not there
+    if (instanceNum < 0 || instanceNum >= MAX_ACCOUNT_COUNT) {
+        instanceNum = MAX_ACCOUNT_COUNT - 1;
     }
+    ConnectionsManager *instance = instances[instanceNum].load(std::memory_order_acquire);
+    if (instance == nullptr) {
+        std::lock_guard<std::mutex> lock(instancesMutex);
+        instance = instances[instanceNum].load(std::memory_order_relaxed);
+        if (instance == nullptr) {
+            instance = new ConnectionsManager(instanceNum);
+            instance->delegate = defaultDelegate;
+            instances[instanceNum].store(instance, std::memory_order_release);
+        }
+    }
+    return *instance;
 }
 
 int ConnectionsManager::callEvents(int64_t now) {
@@ -3736,8 +3738,15 @@ ConnectionState ConnectionsManager::getConnectionState() {
     return connectionState;
 }
 
-void ConnectionsManager::setDelegate(ConnectiosManagerDelegate *connectiosManagerDelegate) {
-    delegate = connectiosManagerDelegate;
+void ConnectionsManager::setDefaultDelegate(ConnectiosManagerDelegate *connectiosManagerDelegate) {
+    std::lock_guard<std::mutex> lock(instancesMutex);
+    defaultDelegate = connectiosManagerDelegate;
+    for (auto &item : instances) {
+        ConnectionsManager *instance = item.load(std::memory_order_relaxed);
+        if (instance != nullptr) {
+            instance->delegate = connectiosManagerDelegate;
+        }
+    }
 }
 
 void ConnectionsManager::setPushConnectionEnabled(bool value) {

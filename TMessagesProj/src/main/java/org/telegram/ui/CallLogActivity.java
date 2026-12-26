@@ -1074,11 +1074,11 @@ public class CallLogActivity extends BaseFragment implements NotificationCenter.
 			builder.setTitle(getString(R.string.DeleteCalls));
 			builder.setMessage(getString(R.string.DeleteSelectedCallsText));
 		}
-		final boolean[] checks = new boolean[]{false};
+		final boolean[] checks = new boolean[]{true};
 		FrameLayout frameLayout = new FrameLayout(getParentActivity());
 		CheckBoxCell cell = new CheckBoxCell(getParentActivity(), 1);
 		cell.setBackground(Theme.getSelectorDrawable(false));
-		cell.setText(getString(R.string.DeleteCallsForEveryone), "", false, false);
+		cell.setText(getString(R.string.DeleteCallsForEveryone), "", checks[0], false);
 		cell.setPadding(LocaleController.isRTL ? AndroidUtilities.dp(8) : 0, 0, LocaleController.isRTL ? 0 : AndroidUtilities.dp(8), 0);
 		frameLayout.addView(cell, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 48, Gravity.TOP | Gravity.LEFT, 8, 0, 8, 0));
 		cell.setOnClickListener(v -> {

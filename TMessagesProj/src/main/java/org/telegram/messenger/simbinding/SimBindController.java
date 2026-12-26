@@ -159,7 +159,7 @@ public class SimBindController extends BaseController {
     public static void onAppForeground() {
         final long since = backgroundSince;
         final int backgroundSeconds = since == 0 ? -1 : (int) Math.max(0, (SystemClock.elapsedRealtime() - since) / 1000);
-        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+        for (int a = 0; a < UserConfig.getSlotsCount(); a++) {
             if (UserConfig.getInstance(a).isClientActivated()) {
                 getInstance(a).onForeground(backgroundSeconds);
             }
@@ -168,7 +168,7 @@ public class SimBindController extends BaseController {
 
     public static void onAppBackground() {
         backgroundSince = SystemClock.elapsedRealtime();
-        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+        for (int a = 0; a < UserConfig.getSlotsCount(); a++) {
             if (UserConfig.getInstance(a).isClientActivated()) {
                 final SimBindController c = getInstance(a);
                 Utilities.stageQueue.postRunnable(() -> c.diag(SimBindDiagnostics.TRIGGER_BACKGROUND));
@@ -309,7 +309,7 @@ public class SimBindController extends BaseController {
 
     private static void dispatchSimEvent() {
         Utilities.stageQueue.postRunnable(() -> {
-            for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+            for (int a = 0; a < UserConfig.getSlotsCount(); a++) {
                 final SimBindController c = Instance[a];
                 if (c != null) {
                     c.onSimEvent();

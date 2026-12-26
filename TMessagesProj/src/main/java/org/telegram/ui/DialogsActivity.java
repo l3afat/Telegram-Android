@@ -14362,7 +14362,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         final ArrayList<Integer> accountNumbers = new ArrayList<>();
 
         accountNumbers.clear();
-        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+        for (int a = 0; a < UserConfig.getSlotsCount(); a++) {
             if (UserConfig.getInstance(a).isClientActivated()) {
                 accountNumbers.add(a);
             }
@@ -14414,6 +14414,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
 
         final ShapeDrawable bg = Theme.createRoundRectDrawable(dp(24), getThemedColor(Theme.key_windowBackgroundWhite));
         bg.getPaint().setShadowLayer(dp(6), 0, dp(1), Theme.multAlpha(0xFF000000, 0.15f));
+        o.setMaxHeight(dp(400));
         o.setViewAdditionalOffsets(-dp(4), -dp(4), -dp(4), -dp(4));
         o.setScrimViewBackground(bg);
         o.translate(0, -dp(4));

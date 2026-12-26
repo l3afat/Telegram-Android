@@ -25,8 +25,12 @@ import java.util.Arrays;
 public class UserConfig extends BaseController {
 
     public static int selectedAccount;
-    public final static int MAX_ACCOUNT_DEFAULT_COUNT = 3;
-    public final static int MAX_ACCOUNT_COUNT = 4;
+    /** Not more than MAX_ACCOUNT_COUNT in jni/tgnet/Defines.h. */
+    public final static int MAX_ACCOUNT_COUNT = 100;
+    /** The slots that are always in use, as there were before the limit was raised. */
+    private final static int MIN_SLOTS_COUNT = 4;
+
+    private static volatile int slotsCount;
 
     private final Object sync = new Object();
     private volatile boolean configLoaded;
@@ -101,7 +105,7 @@ public class UserConfig extends BaseController {
 
     public static int getActivatedAccountsCount() {
         int count = 0;
-        for (int a = 0; a < MAX_ACCOUNT_COUNT; a++) {
+        for (int a = 0; a < getSlotsCount(); a++) {
             if (AccountInstance.getInstance(a).getUserConfig().isClientActivated()) {
                 count++;
             }
@@ -114,7 +118,7 @@ public class UserConfig extends BaseController {
     }
 
     public static boolean hasPremiumOnAccounts() {
-        for (int a = 0; a < MAX_ACCOUNT_COUNT; a++) {
+        for (int a = 0; a < getSlotsCount(); a++) {
             if (AccountInstance.getInstance(a).getUserConfig().isClientActivated() && AccountInstance.getInstance(a).getUserConfig().getUserConfig().isPremium()) {
                 return true;
             }
@@ -122,8 +126,55 @@ public class UserConfig extends BaseController {
         return false;
     }
 
-    public static int getMaxAccountCount() {
-        return hasPremiumOnAccounts() ? 5 : 3;
+    /**
+     * The slots after these ones are empty and not started: no database, connection or thread belongs to them.
+     * Everything that goes through the accounts goes up to this number, and not to MAX_ACCOUNT_COUNT.
+     */
+    public static int getSlotsCount() {
+        int count = slotsCount;
+        if (count == 0) {
+            if (ApplicationLoader.applicationContext == null) {
+                return MIN_SLOTS_COUNT;
+            }
+            synchronized (UserConfig.class) {
+                count = slotsCount;
+                if (count == 0) {
+                    slotsCount = count = Utilities.clamp(getSlotsPreferences().getInt("count", MIN_SLOTS_COUNT), MAX_ACCOUNT_COUNT, MIN_SLOTS_COUNT);
+                }
+            }
+        }
+        return count;
+    }
+
+    private static SharedPreferences getSlotsPreferences() {
+        return ApplicationLoader.applicationContext.getSharedPreferences("account_slots", Context.MODE_PRIVATE);
+    }
+
+    private static void saveSlotsCount(int count) {
+        if (getSlotsPreferences().getInt("count", MIN_SLOTS_COUNT) != count) {
+            getSlotsPreferences().edit().putInt("count", count).commit();
+        }
+    }
+
+    /** Makes the slot one of {@link #getSlotsCount()} until the restart, and for good when there is an account in it. */
+    static boolean addSlot(int account) {
+        synchronized (UserConfig.class) {
+            if (account < getSlotsCount()) {
+                return false;
+            }
+            slotsCount = account + 1;
+            return true;
+        }
+    }
+
+    /** The first slot without an account, -1 if there is none. */
+    public static int getFreeAccount() {
+        for (int a = 0; a < MAX_ACCOUNT_COUNT; a++) {
+            if (a >= getSlotsCount() || !getInstance(a).isClientActivated()) {
+                return a;
+            }
+        }
+        return -1;
     }
 
     public int getNewMessageId() {
@@ -232,7 +283,7 @@ public class UserConfig extends BaseController {
     }
 
     public static boolean isValidAccount(int num) {
-         return num >= 0 && num < UserConfig.MAX_ACCOUNT_COUNT && getInstance(num).isClientActivated();
+         return num >= 0 && num < getSlotsCount() && getInstance(num).isClientActivated();
     }
 
     public boolean isClientActivated() {
@@ -265,6 +316,13 @@ public class UserConfig extends BaseController {
             currentUser = user;
             clientUserId = user.id;
             checkPremiumSelf(oldUser, user);
+        }
+        if (currentAccount >= MIN_SLOTS_COUNT) {
+            synchronized (UserConfig.class) {
+                if (getSlotsPreferences().getInt("count", MIN_SLOTS_COUNT) <= currentAccount) {
+                    saveSlotsCount(currentAccount + 1);
+                }
+            }
         }
     }
 
@@ -498,11 +556,15 @@ public class UserConfig extends BaseController {
         lastHintsSyncTime = (int) (System.currentTimeMillis() / 1000) - 25 * 60 * 60;
         resetSavedPassword();
         boolean hasActivated = false;
-        for (int a = 0; a < MAX_ACCOUNT_COUNT; a++) {
+        int slots = MIN_SLOTS_COUNT;
+        for (int a = 0; a < getSlotsCount(); a++) {
             if (AccountInstance.getInstance(a).getUserConfig().isClientActivated()) {
                 hasActivated = true;
-                break;
+                slots = Math.max(slots, a + 1);
             }
+        }
+        synchronized (UserConfig.class) {
+            saveSlotsCount(slots);
         }
         if (!hasActivated) {
             SharedConfig.clearConfig();
@@ -587,7 +649,7 @@ public class UserConfig extends BaseController {
 
     public static ArrayList<Long> getLoggedInAccountIds() {
         ArrayList<Long> ids = new ArrayList<>();
-        for (int account = 0; account < UserConfig.MAX_ACCOUNT_COUNT; account++) {
+        for (int account = 0; account < UserConfig.getSlotsCount(); account++) {
             UserConfig config = UserConfig.getInstance(account);
             if (config.isClientActivated()) {
                 ids.add(config.getClientUserId());
@@ -632,7 +694,7 @@ public class UserConfig extends BaseController {
     }
 
     public static int getProductionAccount() {
-        for (int i = -1; i < MAX_ACCOUNT_COUNT; ++i) {
+        for (int i = -1; i < getSlotsCount(); ++i) {
             final int account = i < 0 ? selectedAccount : i;
             if (getInstance(account).isClientActivated() && !ConnectionsManager.getInstance(account).isTestBackend())
                 return account;

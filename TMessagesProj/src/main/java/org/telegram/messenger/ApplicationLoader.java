@@ -214,7 +214,7 @@ public class ApplicationLoader extends Application {
                     }
 
                     boolean isSlow = isConnectionSlow();
-                    for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+                    for (int a = 0; a < UserConfig.getSlotsCount(); a++) {
                         ConnectionsManager.getInstance(a).checkConnection();
                         FileLoader.getInstance(a).onNetworkChanged(isSlow);
                     }
@@ -249,7 +249,7 @@ public class ApplicationLoader extends Application {
 
         SharedConfig.loadConfig();
         SharedPrefsHelper.init(applicationContext);
-        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) { //TODO improve account
+        for (int a = 0; a < UserConfig.getSlotsCount(); a++) { //TODO improve account
             UserConfig.getInstance(a).loadConfig();
             MessagesController.getInstance(a);
             if (a == 0) {
@@ -272,7 +272,7 @@ public class ApplicationLoader extends Application {
         }
 
         MediaController.getInstance();
-        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) { //TODO improve account
+        for (int a = 0; a < UserConfig.getSlotsCount(); a++) { //TODO improve account
             ContactsController.getInstance(a).checkAppAccount();
             DownloadController.getInstance(a);
         }
@@ -283,6 +283,19 @@ public class ApplicationLoader extends Application {
             org.telegram.utils.twidget.WidgetSandboxSession.prewarmEngine(applicationContext);
             org.telegram.ui.Dictation.DictationLid.ensureOnStartup(applicationContext);
         }), 3000);
+    }
+
+    /** Does for a new account what {@link #postInitApplication} does for the slots that were there at the start. */
+    public static void startAccount(int account) {
+        if (!UserConfig.addSlot(account)) {
+            return;
+        }
+        UserConfig.getInstance(account).loadConfig();
+        MessagesController.getInstance(account);
+        ConnectionsManager.getInstance(account);
+        ImageLoader.getInstance().setFileLoaderDelegate.run(account);
+        ContactsController.getInstance(account).checkAppAccount();
+        DownloadController.getInstance(account);
     }
 
     public ApplicationLoader() {

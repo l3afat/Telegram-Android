@@ -164,6 +164,8 @@ public class FeedFiltersActivity extends UniversalFragment {
                 return R.string.FeedFilterLinks;
             case FeedFilters.MEDIA:
                 return R.string.FeedFilterMedia;
+            case FeedFilters.BUTTONS:
+                return R.string.FeedFilterButtons;
             default:
                 return R.string.FeedFilterWords;
         }
@@ -177,6 +179,8 @@ public class FeedFiltersActivity extends UniversalFragment {
                 return R.string.FeedFilterLinksInfo;
             case FeedFilters.MEDIA:
                 return R.string.FeedFilterMediaInfo;
+            case FeedFilters.BUTTONS:
+                return R.string.FeedFilterButtonsInfo;
             default:
                 return R.string.FeedFilterWordsInfo;
         }

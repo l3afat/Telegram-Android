@@ -408,7 +408,7 @@ public class SpeechSettingsActivity extends UniversalFragment {
                 if (local == DictationAsr.isLocalTranscription(currentAccount)) return;
                 DictationAsr.setLocalTranscription(currentAccount, local);
                 // open transcriptions made the other way close; opening one again makes it the new way
-                for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+                for (int a = 0; a < UserConfig.getSlotsCount(); a++) {
                     if (UserConfig.getInstance(a).isClientActivated()) {
                         NotificationCenter.getInstance(a).postNotificationName(NotificationCenter.updateTranscriptionLock);
                     }
@@ -428,7 +428,7 @@ public class SpeechSettingsActivity extends UniversalFragment {
                 DictationAsr.deleteAll();
                 break; // the row leaves with the models
             case ID_DELETE_TRANSCRIPTIONS:
-                for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+                for (int a = 0; a < UserConfig.getSlotsCount(); a++) {
                     if (!UserConfig.getInstance(a).isClientActivated()) continue;
                     final boolean current = a == currentAccount;
                     org.telegram.messenger.MessagesStorage.getInstance(a).deleteLocalVoiceTranscriptions(count -> {

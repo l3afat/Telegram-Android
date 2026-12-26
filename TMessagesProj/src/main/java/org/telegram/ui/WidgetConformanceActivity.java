@@ -64,7 +64,7 @@ public final class WidgetConformanceActivity extends Activity {
 
     private static boolean clearHeights(android.content.Intent intent) {
         if (!intent.getBooleanExtra("clearHeights", false)) return false;
-        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+        for (int a = 0; a < UserConfig.getSlotsCount(); a++) {
             if (UserConfig.getInstance(a).isClientActivated()) MessagesStorage.getInstance(a).clearWidgetHeights();
         }
         android.util.Log.i("WidgetConformance", "widget heights cleared");

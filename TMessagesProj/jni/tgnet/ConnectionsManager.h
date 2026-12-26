@@ -65,7 +65,8 @@ public:
     void cancelRequestsForGuid(int32_t guid);
     void bindRequestToGuid(int32_t requestToken, int32_t guid);
     void applyDatacenterAddress(uint32_t datacenterId, std::string ipAddress, uint32_t port);
-    void setDelegate(ConnectiosManagerDelegate *connectiosManagerDelegate);
+    // one for all the instances, also for those created later
+    static void setDefaultDelegate(ConnectiosManagerDelegate *connectiosManagerDelegate);
     ConnectionState getConnectionState();
     void setUserId(int64_t userId);
     void setUserPremium(bool premium);

@@ -30,7 +30,9 @@ public class FeedFilters {
     public static final int WORDS = 2;
     /** Only posts with media stay, see {@link Rule#media}. */
     public static final int MEDIA = 3;
-    public static final int COUNT = 4;
+    /** Posts with the author's buttons under them. */
+    public static final int BUTTONS = 4;
+    public static final int COUNT = 5;
 
     public static final int MEDIA_PHOTO = 1;
     public static final int MEDIA_VIDEO = 1 << 1;
@@ -401,6 +403,8 @@ public class FeedFilters {
                 return count > rule.maxLinks || count > 0 && isOnlyLinks(message);
             case MEDIA:
                 return (getMediaKinds(message.messageOwner.media, message.getGroupId() != 0) & rule.media) == 0;
+            case BUTTONS:
+                return hasButtons(message);
             default:
                 return !rule.list.isEmpty() && hasWord(message, rule.list);
         }
@@ -452,6 +456,18 @@ public class FeedFilters {
     private static boolean isRepost(MessageObject message) {
         final TLRPC.MessageFwdHeader forward = message.messageOwner.fwd_from;
         return forward != null && forward.from_id instanceof TLRPC.TL_peerChannel && -forward.from_id.channel_id != message.getDialogId();
+    }
+
+    /** Reactions and comments are not buttons of the post. */
+    private static boolean hasButtons(MessageObject message) {
+        if (message.messageOwner.reply_markup instanceof TLRPC.TL_replyInlineMarkup) {
+            for (TL_keyboard.KeyboardInlineButtonRow row : ((TLRPC.TL_replyInlineMarkup) message.messageOwner.reply_markup).rows) {
+                if (!row.buttons.isEmpty()) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /** Links to the post's own channel and to its posts. */

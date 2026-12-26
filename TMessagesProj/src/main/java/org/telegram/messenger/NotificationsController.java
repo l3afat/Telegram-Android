@@ -204,7 +204,8 @@ public class NotificationsController extends BaseController implements Notificat
 
     public NotificationsController(int instance) {
         super(instance);
-        notificationId = currentAccount + 1;
+        // the ids from 4 on are taken by the notifications of the services
+        notificationId = currentAccount < 3 ? currentAccount + 1 : 1000 + currentAccount;
         notificationGroup = "messages" + (currentAccount == 0 ? "" : currentAccount);
         SharedPreferences preferences = getAccountInstance().getNotificationsSettings();
         inChatSoundEnabled = preferences.getBoolean("EnableInChatSound", true);
@@ -1805,7 +1806,7 @@ public class NotificationsController extends BaseController implements Notificat
 
     private int getTotalAllUnreadCount() {
         int count = 0;
-        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+        for (int a = 0; a < UserConfig.getSlotsCount(); a++) {
             if (!UserConfig.getInstance(a).isClientActivated()) {
                 continue;
             }

@@ -2115,6 +2115,9 @@ public class ImageLoader {
         return localInstance;
     }
 
+    /** For every account that is started. */
+    final Utilities.Callback<Integer> setFileLoaderDelegate;
+
     public ImageLoader() {
         thumbGeneratingQueue.setPriority(Thread.MIN_PRIORITY);
 
@@ -2225,9 +2228,8 @@ public class ImageLoader {
         AndroidUtilities.createEmptyFile(new File(cachePath, ".nomedia"));
         mediaDirs.put(FileLoader.MEDIA_DIR_CACHE, cachePath);
 
-        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
-            final int currentAccount = a;
-            FileLoader.getInstance(a).setDelegate(new FileLoader.FileLoaderDelegate() {
+        setFileLoaderDelegate = currentAccount -> {
+            FileLoader.getInstance(currentAccount).setDelegate(new FileLoader.FileLoaderDelegate() {
                 @Override
                 public void fileUploadProgressChanged(FileUploadOperation operation, final String location, long uploadedSize, long totalSize, final boolean isEncrypted) {
                     fileProgresses.put(location, new long[]{uploadedSize, totalSize});
@@ -2356,6 +2358,9 @@ public class ImageLoader {
                     }
                 }
             });
+        };
+        for (int a = 0; a < UserConfig.getSlotsCount(); a++) {
+            setFileLoaderDelegate.run(a);
         }
         FileLoader.setMediaDirs(mediaDirs);
 
