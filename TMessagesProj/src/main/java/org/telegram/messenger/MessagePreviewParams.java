@@ -380,7 +380,52 @@ public class MessagePreviewParams {
         return (path.endsWith("/") ? path : path + "/");
     }
 
+    /**
+     * What is forwarded from channels and bots goes without the sender's name and the captions, unless the user brings them
+     * back in the forwarding options. Saved Messages are no exception.
+     */
+    public static boolean hideSenderByDefault(ArrayList<MessageObject> messages) {
+        if (messages == null || messages.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < messages.size(); ++i) {
+            final MessageObject messageObject = messages.get(i);
+            final int account = messageObject.currentAccount;
+            final long fromDialogId = messageObject.getDialogId();
+            if (DialogObject.isUserDialog(fromDialogId)) {
+                if (!UserObject.isBot(MessagesController.getInstance(account).getUser(fromDialogId))) {
+                    return false;
+                }
+            } else if (!ChatObject.isChannelAndNotMegaGroup(MessagesController.getInstance(account).getChat(-fromDialogId))) {
+                return false;
+            }
+            // the same limit as in MessagePreviewView
+            if (messageObject.type == MessageObject.TYPE_ARTICLE && !UserConfig.getInstance(account).isPremium()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public static boolean hideCaptionByDefault(ArrayList<MessageObject> messages) {
+        return hasCaption(messages) && hideSenderByDefault(messages);
+    }
+
+    public static boolean hasCaption(ArrayList<MessageObject> messages) {
+        for (int i = 0; messages != null && i < messages.size(); ++i) {
+            if (!TextUtils.isEmpty(messages.get(i).caption)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public void updateForward(ArrayList<MessageObject> forwardMessages, long dialogId) {
+        // the panel is shown again with the same list after a reply or a link: what the user has chosen stays
+        if (forwardMessages != null && (this.forwardMessages == null || this.forwardMessages.messages != forwardMessages)) {
+            hideForwardSendersName = hideSenderByDefault(forwardMessages);
+            hideCaption = hideCaptionByDefault(forwardMessages);
+        }
         hasCaption = false;
         hasSenders = false;
         isSecret = DialogObject.isEncryptedDialog(dialogId);

@@ -79,6 +79,7 @@ import org.telegram.messenger.LiteMode;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MediaDataController;
 import org.telegram.messenger.MessageObject;
+import org.telegram.messenger.MessagePreviewParams;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.MessagesStorage;
 import org.telegram.messenger.NotificationCenter;
@@ -2219,6 +2220,10 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
     }
 
     private boolean showSendersName = true;
+    private boolean showCaption = true;
+    /** The options for channels and bots were changed by the user; until then everything is hidden. */
+    private boolean forwardOptionsChanged;
+
     private ActionBarPopupWindow sendPopupWindow;
     private boolean onSendLongClick(View view) {
         if (parentActivity == null) {
@@ -2255,29 +2260,77 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
             });
             sendPopupLayout1.setShownFromBottom(false);
 
+            final boolean fromChannelOrBot = MessagePreviewParams.hideSenderByDefault(sendingMessageObjects);
+            final boolean captionOptions = fromChannelOrBot && MessagePreviewParams.hasCaption(sendingMessageObjects);
+            if (!fromChannelOrBot) {
+                showSendersName = true;
+            } else if (!forwardOptionsChanged) {
+                showSendersName = showCaption = false;
+            }
+
             ActionBarMenuSubItem showSendersNameView = new ActionBarMenuSubItem(getContext(), true, true, false, resourcesProvider);
             if (darkTheme) {
                 showSendersNameView.setTextColor(getThemedColor(Theme.key_voipgroup_nameText));
             }
             sendPopupLayout1.addView(showSendersNameView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
             showSendersNameView.setTextAndIcon(false ? LocaleController.getString(R.string.ShowSenderNames) : LocaleController.getString(R.string.ShowSendersName), 0);
-            showSendersNameView.setChecked(showSendersName = true);
+            showSendersNameView.setChecked(showSendersName);
 
-            ActionBarMenuSubItem hideSendersNameView = new ActionBarMenuSubItem(getContext(), true, false, true, resourcesProvider);
+            ActionBarMenuSubItem hideSendersNameView = new ActionBarMenuSubItem(getContext(), true, false, !captionOptions, resourcesProvider);
             if (darkTheme) {
                 hideSendersNameView.setTextColor(getThemedColor(Theme.key_voipgroup_nameText));
             }
             sendPopupLayout1.addView(hideSendersNameView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
             hideSendersNameView.setTextAndIcon(false ? LocaleController.getString(R.string.HideSenderNames) : LocaleController.getString(R.string.HideSendersName), 0);
             hideSendersNameView.setChecked(!showSendersName);
-            showSendersNameView.setOnClickListener(e -> {
-                showSendersNameView.setChecked(showSendersName = true);
+
+            final ActionBarMenuSubItem showCaptionView, hideCaptionView;
+            if (captionOptions) {
+                showCaptionView = new ActionBarMenuSubItem(getContext(), true, false, false, resourcesProvider);
+                hideCaptionView = new ActionBarMenuSubItem(getContext(), true, false, true, resourcesProvider);
+                if (darkTheme) {
+                    showCaptionView.setTextColor(getThemedColor(Theme.key_voipgroup_nameText));
+                    hideCaptionView.setTextColor(getThemedColor(Theme.key_voipgroup_nameText));
+                }
+                showCaptionView.setTextAndIcon(LocaleController.getString(R.string.ShowCaption), 0);
+                hideCaptionView.setTextAndIcon(LocaleController.getString(R.string.HideCaption), 0);
+                sendPopupLayout1.addView(showCaptionView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
+                sendPopupLayout1.addView(hideCaptionView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
+            } else {
+                showCaptionView = hideCaptionView = null;
+            }
+            final Runnable updateChecks = () -> {
+                showSendersNameView.setChecked(showSendersName);
                 hideSendersNameView.setChecked(!showSendersName);
+                if (captionOptions) {
+                    showCaptionView.setChecked(showCaption);
+                    hideCaptionView.setChecked(!showCaption);
+                }
+            };
+            updateChecks.run();
+            // as in MessagePreviewView: the caption is hidden only together with the name
+            showSendersNameView.setOnClickListener(e -> {
+                forwardOptionsChanged = true;
+                showSendersName = showCaption = true;
+                updateChecks.run();
             });
             hideSendersNameView.setOnClickListener(e -> {
-                showSendersNameView.setChecked(showSendersName = false);
-                hideSendersNameView.setChecked(!showSendersName);
+                forwardOptionsChanged = true;
+                showSendersName = false;
+                updateChecks.run();
             });
+            if (captionOptions) {
+                showCaptionView.setOnClickListener(e -> {
+                    forwardOptionsChanged = true;
+                    showCaption = true;
+                    updateChecks.run();
+                });
+                hideCaptionView.setOnClickListener(e -> {
+                    forwardOptionsChanged = true;
+                    showSendersName = showCaption = false;
+                    updateChecks.run();
+                });
+            }
             setupThemedRadialSelectors(sendPopupLayout1, Theme.key_dialogButtonSelector, resourcesProvider);
 
             layout.addView(sendPopupLayout1, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, -8));
@@ -2478,7 +2531,9 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
                         params.monoForumPeer = monoForumPeerId;
                         SendMessagesHelper.getInstance(currentAccount).sendMessage(params);
                     }
-                    result = SendMessagesHelper.getInstance(currentAccount).sendMessage(sendingMessageObjects, key, !showSendersName,false, withSound, 0, 0, replyTopMsg, video_timestamp, price == null ? 0 : price, monoForumPeerId, null);
+                    final boolean hideSender = forwardOptionsChanged ? !showSendersName : MessagePreviewParams.hideSenderByDefault(sendingMessageObjects);
+                    final boolean hideCaption = forwardOptionsChanged ? !showCaption : MessagePreviewParams.hideCaptionByDefault(sendingMessageObjects);
+                    result = SendMessagesHelper.getInstance(currentAccount).sendMessage(sendingMessageObjects, key, hideSender, hideCaption, withSound, 0, 0, replyTopMsg, video_timestamp, price == null ? 0 : price, monoForumPeerId, null);
                     if (result != 0) {
                         removeKeys.add(key);
                     }
