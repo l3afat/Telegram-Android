@@ -5,6 +5,7 @@ import android.text.TextUtils;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.BaseController;
 import org.telegram.messenger.FeedController;
+import org.telegram.messenger.FeedRecommendations;
 import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.tgnet.TLRPC;
@@ -61,11 +62,33 @@ public class FeedSearch extends BaseController {
             return;
         }
         query = text;
-        for (long dialogId : FeedController.getInstance(currentAccount).getChannels(folderId)) {
-            sources.add(new Source(dialogId));
+        if (folderId == FeedRecommendations.FOLDER_ID) {
+            findRecommendations();
+        } else {
+            for (long dialogId : FeedController.getInstance(currentAccount).getChannels(folderId)) {
+                sources.add(new Source(dialogId));
+            }
         }
         firstPage = true;
         load(jump);
+    }
+
+    /** All the posts of this folder are on the device. */
+    private void findRecommendations() {
+        final boolean isHashtag = query.trim().startsWith("#") || query.trim().startsWith("$");
+        final Source source = new Source(0);
+        source.ended = true;
+        for (TLRPC.Message message : FeedController.getInstance(currentAccount).getRecommendations().search(query)) {
+            final MessageObject messageObject = new MessageObject(currentAccount, message, null, null, null, null, null, true, true, 0, false, false, false);
+            if (messageObject.hasValidGroupId()) {
+                messageObject.isPrimaryGroupMessage = true;
+            }
+            messageObject.setQuery(query, !isHashtag);
+            if (!FeedController.getInstance(currentAccount).isPostFiltered(folderId, messageObject)) {
+                source.found.add(messageObject);
+            }
+        }
+        sources.add(source);
     }
 
     /** @param jump to go to the next post when it is loaded */
@@ -201,7 +224,7 @@ public class FeedSearch extends BaseController {
                     for (int i = 0; i < loaded.size(); i++) {
                         final MessageObject messageObject = loaded.get(i);
                         source.offsetId = source.offsetId == 0 ? messageObject.getId() : Math.min(source.offsetId, messageObject.getId());
-                        if (!(messageObject.messageOwner instanceof TLRPC.TL_messageService) && feed.isPostVisible(source.dialogId, messageObject.getId()) && !feed.isPostFiltered(folderId, messageObject)) {
+                        if (!(messageObject.messageOwner instanceof TLRPC.TL_messageService) && feed.isPostVisible(folderId, source.dialogId, messageObject.getId()) && !feed.isPostFiltered(folderId, messageObject)) {
                             source.found.add(messageObject);
                         }
                     }

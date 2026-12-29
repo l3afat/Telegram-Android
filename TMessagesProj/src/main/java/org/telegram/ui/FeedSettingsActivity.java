@@ -22,6 +22,7 @@ public class FeedSettingsActivity extends UniversalFragment {
     private static final int ID_MAIN_THEME = 1;
     private static final int ID_FILTERS = 2;
     private static final int ID_CREATE_THEME = 3;
+    private static final int ID_RECOMMENDATIONS = 4;
 
     private FeedController getFeed() {
         return FeedController.getInstance(currentAccount);
@@ -62,6 +63,8 @@ public class FeedSettingsActivity extends UniversalFragment {
         items.add(UItem.asSettingsCell(ID_FILTERS, R.drawable.msg_customize, getString(R.string.FeedFilters)));
         items.add(UItem.asSettingsCell(ID_CREATE_THEME, R.drawable.msg_add, getString(R.string.FeedCreateFolder)));
         items.add(UItem.asShadow(null));
+        items.add(UItem.asCheck(ID_RECOMMENDATIONS, getString(R.string.FeedRecommendations)).setChecked(getFeed().hasRecommendations()));
+        items.add(UItem.asShadow(getString(R.string.FeedRecommendationsInfo)));
     }
 
     private CharSequence getMainThemeName() {
@@ -87,6 +90,9 @@ public class FeedSettingsActivity extends UniversalFragment {
             presentFragment(FeedFiltersActivity.ofFeed());
         } else if (item.id == ID_CREATE_THEME) {
             presentFragment(FilterCreateActivity.ofFeed(null, null));
+        } else if (item.id == ID_RECOMMENDATIONS) {
+            getFeed().setRecommendationsEnabled(!getFeed().hasRecommendations());
+            listView.adapter.update(true);
         }
     }
 

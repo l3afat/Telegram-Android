@@ -28,6 +28,7 @@ import android.widget.LinearLayout;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.FeedController;
 import org.telegram.messenger.FeedFilters;
+import org.telegram.messenger.FeedRecommendations;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.R;
@@ -279,6 +280,9 @@ public class FeedFiltersActivity extends UniversalFragment {
             items.add(UItem.asShadow(getString(R.string.FeedFilterWordsListInfo)));
         }
 
+        if (folderId == FeedRecommendations.FOLDER_ID) {
+            return; // its channels are not chosen by the user
+        }
         items.add(UItem.asHeader(getString(R.string.NotificationsExceptions)));
         items.add(UItem.asButton(ID_ADD_EXCEPTIONS, addIcon, getString(R.string.FeedAddChannels)).accent());
         for (long dialogId : rule.exceptions) {

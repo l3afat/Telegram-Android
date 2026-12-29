@@ -149,9 +149,11 @@ public class FeedController extends BaseController implements NotificationCenter
     /** Folder's id to its pinned posts, newest first. */
     private final SparseArray<ArrayList<Pin>> pins = new SparseArray<>();
     private final HashSet<Long> requestedDialogs = new HashSet<>();
+    private final FeedRecommendations recommendations;
 
     private FeedController(int num) {
         super(num);
+        recommendations = new FeedRecommendations(this, num);
         load();
         AndroidUtilities.runOnUIThread(() -> {
             getNotificationCenter().addObserver(this, NotificationCenter.updateInterfaces);
@@ -178,7 +180,7 @@ public class FeedController extends BaseController implements NotificationCenter
         });
     }
 
-    private SharedPreferences getPreferences() {
+    SharedPreferences getPreferences() {
         return ApplicationLoader.applicationContext.getSharedPreferences("feed" + currentAccount, Context.MODE_PRIVATE);
     }
 
@@ -219,6 +221,7 @@ public class FeedController extends BaseController implements NotificationCenter
 
     private void load() {
         final SharedPreferences preferences = getPreferences();
+        recommendations.load();
         try {
             for (Map.Entry<String, ?> entry : preferences.getAll().entrySet()) {
                 if (entry.getKey().startsWith(KEY_CHANNEL) && entry.getValue() instanceof String) {
@@ -326,6 +329,7 @@ public class FeedController extends BaseController implements NotificationCenter
             mainFolder = MAIN_LAST_OPENED;
             pins.clear();
             checkedPins.clear();
+            recommendations.clear();
             getNotificationCenter().postNotificationName(NotificationCenter.feedFoldersUpdated);
         });
     }
@@ -349,9 +353,43 @@ public class FeedController extends BaseController implements NotificationCenter
     public int getNewFolderId() {
         int id = 1;
         for (int i = 0; i < folders.size(); i++) {
-            id = Math.max(id, folders.get(i).id + 1);
+            if (folders.get(i).id != FeedRecommendations.FOLDER_ID) {
+                id = Math.max(id, folders.get(i).id + 1);
+            }
         }
         return id;
+    }
+
+    // the folder with the posts of similar channels: it has no channels chosen by the user
+
+    public FeedRecommendations getRecommendations() {
+        return recommendations;
+    }
+
+    /** The folders with the channels chosen by the user. */
+    public ArrayList<MessagesController.DialogFilter> getOwnFolders() {
+        final ArrayList<MessagesController.DialogFilter> result = new ArrayList<>(folders);
+        result.remove(getFolder(FeedRecommendations.FOLDER_ID));
+        return result;
+    }
+
+    public boolean hasRecommendations() {
+        return getFolder(FeedRecommendations.FOLDER_ID) != null;
+    }
+
+    public void setRecommendationsEnabled(boolean enabled) {
+        if (enabled == hasRecommendations()) {
+            return;
+        }
+        if (enabled) {
+            final MessagesController.DialogFilter folder = new MessagesController.DialogFilter();
+            folder.id = FeedRecommendations.FOLDER_ID;
+            folder.name = LocaleController.getString(R.string.FeedRecommendations);
+            folder.color = -1;
+            saveFolder(folder);
+        } else {
+            removeFolder(getFolder(FeedRecommendations.FOLDER_ID));
+        }
     }
 
     /** Adds the folder or applies its changed name, colour and channels. */
@@ -519,6 +557,9 @@ public class FeedController extends BaseController implements NotificationCenter
 
     /** A channel of the folder is still waiting for its place in the chat list to be loaded. */
     public boolean hasPendingChannels(int folderId) {
+        if (folderId == FeedRecommendations.FOLDER_ID) {
+            return !recommendations.isReady();
+        }
         final MessagesController.DialogFilter folder = getFolder(folderId);
         if (folder != null) {
             for (long dialogId : folder.alwaysShow) {
@@ -534,6 +575,9 @@ public class FeedController extends BaseController implements NotificationCenter
 
     /** Channels of the folder that the user is still subscribed to. */
     public ArrayList<Long> getChannels(int folderId) {
+        if (folderId == FeedRecommendations.FOLDER_ID) {
+            return recommendations.getChannels();
+        }
         final ArrayList<Long> result = new ArrayList<>();
         final MessagesController.DialogFilter folder = getFolder(folderId);
         if (folder != null) {
@@ -601,7 +645,11 @@ public class FeedController extends BaseController implements NotificationCenter
 
     // posts
 
-    public boolean isPostVisible(long dialogId, int messageId) {
+    public boolean isPostVisible(int folderId, long dialogId, int messageId) {
+        return folderId == FeedRecommendations.FOLDER_ID ? recommendations.isPostVisible(dialogId, messageId) : isPostVisible(dialogId, messageId);
+    }
+
+    private boolean isPostVisible(long dialogId, int messageId) {
         final Channel channel = channels.get(dialogId);
         if (channel == null || channel.pending || messageId <= channel.boundary) {
             return false;
@@ -641,13 +689,21 @@ public class FeedController extends BaseController implements NotificationCenter
     }
 
     /** The feed's posts after this id are unread. */
-    public int getReadBoundary(long dialogId) {
+    public int getReadBoundary(int folderId, long dialogId) {
+        return folderId == FeedRecommendations.FOLDER_ID ? recommendations.getReadBoundary(dialogId) : getReadBoundary(dialogId);
+    }
+
+    private int getReadBoundary(long dialogId) {
         final Channel channel = channels.get(dialogId);
         return channel != null && !channel.pending ? Math.max(channel.boundary, channel.known) : Integer.MAX_VALUE - 1;
     }
 
     /** The user has seen a post in the feed: the channel is read up to it, as if it was seen in the channel. */
     public void onPostsRead(int folderId, long dialogId, int maxId, int maxDate, int count) {
+        if (folderId == FeedRecommendations.FOLDER_ID) {
+            recommendations.onPostsRead(dialogId, maxId);
+            return;
+        }
         final Channel channel = channels.get(dialogId);
         if (channel == null || channel.pending) {
             return;
@@ -760,6 +816,9 @@ public class FeedController extends BaseController implements NotificationCenter
     }
 
     public int getFolderUnreadCount(int folderId) {
+        if (folderId == FeedRecommendations.FOLDER_ID) {
+            return 0;
+        }
         int count = 0;
         for (long dialogId : getChannels(folderId)) {
             count += getUnreadCount(folderId, dialogId);
@@ -934,13 +993,46 @@ public class FeedController extends BaseController implements NotificationCenter
         return removed;
     }
 
+    ArrayList<Pin> getPins(int folderId) {
+        final ArrayList<Pin> list = pins.get(folderId);
+        return list != null ? list : new ArrayList<>();
+    }
+
+    ArrayList<Long> getPinnedChannels(int folderId) {
+        final ArrayList<Long> result = new ArrayList<>();
+        for (Pin pin : getPins(folderId)) {
+            if (!result.contains(pin.dialogId)) {
+                result.add(pin.dialogId);
+            }
+        }
+        return result;
+    }
+
+    ArrayList<Pin> unpinChannel(int folderId, long dialogId) {
+        final ArrayList<Pin> removed = new ArrayList<>();
+        for (Pin pin : getPins(folderId)) {
+            if (pin.dialogId == dialogId) {
+                removed.add(pin);
+            }
+        }
+        if (!removed.isEmpty()) {
+            pins.get(folderId).removeAll(removed);
+            onPinsChanged();
+        }
+        return removed;
+    }
+
+    private boolean canPin(MessagesController.DialogFilter folder, long dialogId) {
+        return folder.id == FeedRecommendations.FOLDER_ID ? !recommendations.isHidden(dialogId) : folder.alwaysShow.contains(dialogId);
+    }
+
     public void restorePins(int folderId, ArrayList<Pin> removed) {
         final MessagesController.DialogFilter folder = getFolder(folderId);
         if (folder == null) {
             return;
         }
         for (int i = 0; i < removed.size(); i++) {
-            if (folder.alwaysShow.contains(removed.get(i).dialogId)) {
+            if (canPin(folder, removed.get(i).dialogId)) {
                 addPin(folderId, removed.get(i));
             }
         }
@@ -985,7 +1077,7 @@ public class FeedController extends BaseController implements NotificationCenter
             }
             final ArrayList<Pin> list = pins.valueAt(i);
             for (int a = list.size() - 1; a >= 0; a--) {
-                if (!folder.alwaysShow.contains(list.get(a).dialogId)) {
+                if (!canPin(folder, list.get(a).dialogId)) {
                     list.remove(a);
                     changed = true;
                 }
@@ -1280,7 +1372,7 @@ public class FeedController extends BaseController implements NotificationCenter
 
     @Override
     public void didReceivedNotification(int id, int account, Object... args) {
-        if (channels.isEmpty()) {
+        if (channels.isEmpty() && !hasRecommendations()) {
             return;
         }
         if (id == NotificationCenter.messagesDeleted) {

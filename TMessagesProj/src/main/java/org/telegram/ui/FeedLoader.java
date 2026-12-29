@@ -215,7 +215,7 @@ public class FeedLoader implements NotificationCenter.NotificationCenterDelegate
 
     private boolean hasUnread() {
         for (int i = 0; i < channels.size(); i++) {
-            if (controller.getReadBoundary(channels.get(i).dialogId) < getTopMessageId(channels.get(i).dialogId)) {
+            if (controller.getReadBoundary(folderId, channels.get(i).dialogId) < getTopMessageId(channels.get(i).dialogId)) {
                 return true;
             }
         }
@@ -241,7 +241,7 @@ public class FeedLoader implements NotificationCenter.NotificationCenterDelegate
                 channel.older.fromEnd = getTopMessageId(id) > controller.getBoundary(id) || getTopMessageId(id) <= 0;
                 channel.older.ended = !channel.older.fromEnd;
             } else {
-                channel.newer.cursor = id == dialogId ? messageId - 1 : controller.getReadBoundary(id);
+                channel.newer.cursor = id == dialogId ? messageId - 1 : controller.getReadBoundary(folderId, id);
                 channel.older.cursor = channel.newer.cursor + 1;
                 channel.older.cursorDate = Integer.MAX_VALUE;
             }
@@ -547,7 +547,7 @@ public class FeedLoader implements NotificationCenter.NotificationCenterDelegate
 
     /** The feed consists of posts: "channel photo changed" and the like stay in the channel, as do the posts hidden from the feed. */
     public boolean isPost(MessageObject message) {
-        return !isFiltered(message) && message.getId() > 0 && !(message.messageOwner instanceof TLRPC.TL_messageService) && message.contentType == 0 && controller.isPostVisible(message.getDialogId(), message.getId());
+        return !isFiltered(message) && message.getId() > 0 && !(message.messageOwner instanceof TLRPC.TL_messageService) && message.contentType == 0 && controller.isPostVisible(folderId, message.getDialogId(), message.getId());
     }
 
     public boolean isFiltered(MessageObject message) {
@@ -565,7 +565,7 @@ public class FeedLoader implements NotificationCenter.NotificationCenterDelegate
 
     /** Service messages are not shown, but Telegram counts them as unread: they are read together with the posts before them. */
     private void readServiceMessages(Channel channel) {
-        final int readBoundary = controller.getReadBoundary(channel.dialogId);
+        final int readBoundary = controller.getReadBoundary(folderId, channel.dialogId);
         if (channel.older.fromEnd || channel.older.cursor - 1 > readBoundary) {
             return; // there may be unread posts that are not loaded yet
         }
@@ -662,7 +662,7 @@ public class FeedLoader implements NotificationCenter.NotificationCenterDelegate
         } else if (id == NotificationCenter.feedPostsHidden) {
             final Channel channel = channelsById.get((Long) args[0]);
             if (channel != null) {
-                removeFromBuffers(channel, message -> !controller.isPostVisible(message.getDialogId(), message.getId()));
+                removeFromBuffers(channel, message -> !controller.isPostVisible(folderId, message.getDialogId(), message.getId()));
                 proceed();
             }
         } else if (id == NotificationCenter.replaceMessagesObjects) {

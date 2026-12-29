@@ -12242,4 +12242,11 @@
     <string name="FeedMainThemeRight">Самая правая</string>
     <string name="FeedPinAlert">Закрепить это сообщение в «%1$s»?</string>
     <string name="FeedFilterExceptionsInfo">На эти каналы фильтр не действует.</string>
+    <string name="FeedRecommendations">Рекомендации</string>
+    <string name="FeedRecommendationsInfo">Тема с популярными постами каналов, похожих на те, что есть в вашей ленте.</string>
+    <string name="FeedRecommendationsHide">Скрыть из рекомендаций</string>
+    <string name="FeedRecommendationsHidden">Канал **%1$s** скрыт из рекомендаций.</string>
+    <string name="FeedRecommendationsEmpty">Новых рекомендаций пока нет.</string>
+    <string name="FeedRecommendationsFailed">Не удалось загрузить рекомендации. Проверьте подключение к интернету.</string>
+    <string name="FeedRecommendationsNoChannels">Добавьте каналы в темы ленты, и здесь появятся посты похожих на них каналов.</string>
 </resources>

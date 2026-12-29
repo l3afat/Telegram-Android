@@ -10452,12 +10452,12 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             return;
         }
         final FeedController feed = FeedController.getInstance(currentAccount);
-        if (feed.getFolders().isEmpty()) {
+        if (feed.getOwnFolders().isEmpty()) {
             presentFragment(FilterCreateActivity.ofFeed(null, dialogIds));
             hideActionMode(true);
             return;
         }
-        final FiltersListBottomSheet sheet = new FiltersListBottomSheet(this, dialogIds, feed.getFolders());
+        final FiltersListBottomSheet sheet = new FiltersListBottomSheet(this, dialogIds, feed.getOwnFolders());
         sheet.setDelegate((filter, checked) -> {
             if (filter == null) {
                 presentFragment(FilterCreateActivity.ofFeed(null, dialogIds));

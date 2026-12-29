@@ -38,6 +38,7 @@ import androidx.core.view.WindowInsetsCompat;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.Emoji;
 import org.telegram.messenger.FeedController;
+import org.telegram.messenger.FeedRecommendations;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.MessagesController;
@@ -126,6 +127,8 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
         boolean fullyVisible;
         /** The filters have changed: it is made again when it is needed. */
         boolean outdated;
+        /** What {@link FeedRecommendations} had when it was made. */
+        final int generation = getFeed().getRecommendations().getGeneration();
 
         Page(int folderId, ArrayList<Long> channels) {
             this.folderId = folderId;
@@ -133,6 +136,9 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
         }
 
         boolean isActual() {
+            if (folderId == FeedRecommendations.FOLDER_ID) {
+                return !outdated && getFeed().hasRecommendations() && generation == getFeed().getRecommendations().getGeneration();
+            }
             return !outdated && (folderId == 0 ? getFeed().getFolders().isEmpty() : getFeed().getFolder(folderId) != null) &&
                     new HashSet<>(channels).equals(new HashSet<>(getFeed().getChannels(folderId)));
         }
@@ -160,6 +166,7 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
         getFeed().openMainFolder();
         getNotificationCenter().addWeakObserver(this, NotificationCenter.feedFoldersUpdated);
         getNotificationCenter().addWeakObserver(this, NotificationCenter.feedFiltersUpdated);
+        getNotificationCenter().addWeakObserver(this, NotificationCenter.feedRecommendationsUpdated);
         getNotificationCenter().addWeakObserver(this, NotificationCenter.feedUnreadUpdated);
         getNotificationCenter().addWeakObserver(this, NotificationCenter.dialogsNeedReload);
         getNotificationCenter().addWeakObserver(this, NotificationCenter.didUpdateConnectionState);
@@ -173,6 +180,7 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
     public void onFragmentDestroy() {
         getNotificationCenter().removeObserver(this, NotificationCenter.feedFoldersUpdated);
         getNotificationCenter().removeObserver(this, NotificationCenter.feedFiltersUpdated);
+        getNotificationCenter().removeObserver(this, NotificationCenter.feedRecommendationsUpdated);
         getNotificationCenter().removeObserver(this, NotificationCenter.feedUnreadUpdated);
         getNotificationCenter().removeObserver(this, NotificationCenter.dialogsNeedReload);
         getNotificationCenter().removeObserver(this, NotificationCenter.didUpdateConnectionState);
@@ -301,7 +309,19 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
             return;
         }
         // without folders it is the screen of the first one
-        presentFragment(FilterCreateActivity.ofFeed(getFeed().getFolder(getFeed().getOpenedFolderId()), null));
+        openFolderSettings(getFeed().getFolder(getFeed().getOpenedFolderId()));
+    }
+
+    private void openFolderSettings(@Nullable MessagesController.DialogFilter folder) {
+        if (isRecommendations(folder)) {
+            presentFragment(FeedFiltersActivity.ofFolder(folder.id)); // there is nothing else to set in it
+        } else {
+            presentFragment(FilterCreateActivity.ofFeed(folder, null));
+        }
+    }
+
+    private static boolean isRecommendations(@Nullable MessagesController.DialogFilter folder) {
+        return folder != null && folder.id == FeedRecommendations.FOLDER_ID;
     }
 
     /** The avatar, the name and the number of channels of the open folder. */
@@ -338,7 +358,10 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
                 subtitle = LocaleController.getString(R.string.ConnectingToProxy);
                 break;
         }
-        if (subtitle == null && folder != null) {
+        if (subtitle == null && isRecommendations(folder)) {
+            final int count = getFeed().getRecommendations().getChannelsCount();
+            subtitle = count > 0 ? LocaleController.formatPluralString("Channels", count) : null;
+        } else if (subtitle == null && folder != null) {
             subtitle = LocaleController.formatPluralString("Channels", folder.alwaysShow.size());
         }
         avatarContainer.setSubtitle(subtitle);
@@ -714,7 +737,7 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
                 }
             })
             .addIf(getFeed().getFolders().size() > 1, R.drawable.tabs_reorder, LocaleController.getString(R.string.FilterReorder), () -> setTabsEditing(true))
-            .add(R.drawable.msg_edit, LocaleController.getString(R.string.FeedThemeEdit), () -> presentFragment(FilterCreateActivity.ofFeed(folder, null)))
+            .add(isRecommendations(folder) ? R.drawable.msg_customize : R.drawable.msg_edit, LocaleController.getString(isRecommendations(folder) ? R.string.FeedFilters : R.string.FeedThemeEdit), () -> openFolderSettings(folder))
             .addIf(getFeed().getFolderUnreadCount(folder.id) > 0, R.drawable.msg_markread, LocaleController.getString(R.string.MarkAllAsRead), () -> getFeed().markFolderAsRead(folder.id))
             .add(R.drawable.msg_delete, LocaleController.getString(R.string.FilterDeleteItem), true, () -> showDeleteAlert(folder))
             .setDimAlpha(0x60)
@@ -771,6 +794,25 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
         if (tabsView != null) {
             tabsView.checkTabsCounter();
         }
+        checkPageLater();
+    }
+
+    /** The recommendations may have come during the change of the folder. */
+    private void checkPageLater() {
+        if (page != null && !page.isActual()) {
+            AndroidUtilities.runOnUIThread(() -> {
+                if (resumed && nextPage == null) {
+                    checkPage();
+                }
+            });
+        }
+    }
+
+    /** The user comes to the recommendations: they are requested now, if they are out of date. */
+    private void openRecommendations() {
+        if (resumed && page != null && page.folderId == FeedRecommendations.FOLDER_ID && getFeed().getRecommendations().open()) {
+            checkPage();
+        }
     }
 
     /** A new folder may get the id of a deleted one, so its page is not kept until then. */
@@ -786,6 +828,9 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
 
     /** The page is on the screen after this, not resumed yet. */
     private Page obtainPage(int folderId) {
+        if (resumed && folderId == FeedRecommendations.FOLDER_ID) {
+            getFeed().getRecommendations().open();
+        }
         dropOutdatedPages();
         for (int i = 0; i < cachedPages.size(); i++) {
             if (cachedPages.get(i).folderId == folderId) {
@@ -905,7 +950,9 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
     /** In the background the other folders would go on handling everything new. They open again on the same place. */
     private final ForegroundDetector.Listener foregroundListener = new ForegroundDetector.Listener() {
         @Override
-        public void onBecameForeground() {}
+        public void onBecameForeground() {
+            AndroidUtilities.runOnUIThread(FeedActivity.this::openRecommendations);
+        }
 
         @Override
         public void onBecameBackground() {
@@ -958,6 +1005,7 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
         if (page != null) {
             page.view.setTranslationX(0);
         }
+        checkPageLater();
     }
 
     /** The other page becomes the open one. The old one stays in its place on the screen. */
@@ -1294,6 +1342,11 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
             checkPage();
         } else if (id == NotificationCenter.feedFiltersUpdated) {
             onFiltersChanged();
+        } else if (id == NotificationCenter.feedRecommendationsUpdated) {
+            updateFolderInfo();
+            if (resumed && nextPage == null) {
+                checkPage();
+            } // otherwise it is checked at the end of the change of the folder
         } else if (id == NotificationCenter.feedUnreadUpdated) {
             if (tabsView != null) {
                 tabsView.checkTabsCounter();
@@ -1302,6 +1355,10 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
             checkPage();
         } else if (id == NotificationCenter.didUpdateConnectionState) {
             updateFolderInfo();
+            if (resumed && page != null && page.folderId == FeedRecommendations.FOLDER_ID &&
+                    getConnectionsManager().getConnectionState() == ConnectionsManager.ConnectionStateConnected && getFeed().getRecommendations().retry()) {
+                checkPage();
+            }
         }
     }
 
@@ -1316,7 +1373,7 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
         layout.addView(new FiltersSetupActivity.HintInnerCell(context, R.raw.filters, null), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
         final ButtonWithCounterView button = new ButtonWithCounterView(context, resourceProvider);
         button.setRound();
-        button.setOnClickListener(v -> presentFragment(FilterCreateActivity.ofFeed(getFeed().getFolder(folderId), null)));
+        button.setOnClickListener(v -> openFolderSettings(getFeed().getFolder(folderId)));
         layout.addView(button, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48, 40, 0, 40, 0));
         layout.addView(new RadialProgressView(context, resourceProvider), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
         updateEmptyView(layout, folderId);
@@ -1335,6 +1392,12 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
         hint.setVisibility(loading ? View.GONE : View.VISIBLE);
         button.setVisibility(loading ? View.GONE : View.VISIBLE);
         layout.getChildAt(2).setVisibility(loading ? View.VISIBLE : View.GONE);
+        if (folderId == FeedRecommendations.FOLDER_ID) {
+            final FeedRecommendations recommendations = getFeed().getRecommendations();
+            hint.setText(LocaleController.getString(recommendations.isFailed() ? R.string.FeedRecommendationsFailed :
+                    recommendations.hasSourceChannels() ? R.string.FeedRecommendationsEmpty : R.string.FeedRecommendationsNoChannels));
+            button.setVisibility(View.GONE);
+        }
     }
 
     // the search is the one of a chat, in the posts of the open folder
@@ -1376,6 +1439,8 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
             openFolder();
             tabsView.stopAnimatingIndicator();
             root.selectTab(page, 1f);
+        } else {
+            openRecommendations();
         }
     }
 
@@ -1418,6 +1483,9 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
             resumed = true;
             updateTabs(false);
             checkPage();
+            if (!getFeed().getRecommendations().isReady()) {
+                openRecommendations(); // the first time; a return from a channel changes nothing
+            }
             updateFolderInfo();
             resumePage(page);
         }

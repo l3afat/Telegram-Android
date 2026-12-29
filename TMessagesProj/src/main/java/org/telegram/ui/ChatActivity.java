@@ -166,6 +166,7 @@ import org.telegram.messenger.Emoji;
 import org.telegram.messenger.EmojiData;
 import org.telegram.messenger.FactCheckController;
 import org.telegram.messenger.FeedController;
+import org.telegram.messenger.FeedRecommendations;
 import org.telegram.messenger.FileLoader;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.FlagSecureReason;
@@ -1304,6 +1305,7 @@ public class ChatActivity extends BaseFragment implements
     public final static int OPTION_SEND_MONEY = 117;
     public final static int OPTION_STOP_LIVE_LOCATION = 118;
     public final static int OPTION_GIFT_ONCHAIN_OFFER_DECLINE = 119;
+    public final static int OPTION_HIDE_RECOMMENDED = 120;
 
     private final static int[] allowedNotificationsDuringChatListAnimations = new int[]{
             NotificationCenter.messagesRead,
@@ -3359,6 +3361,7 @@ public class ChatActivity extends BaseFragment implements
         final long dialogId;
         final TLRPC.Chat chat;
         TLRPC.ChatFull chatInfo;
+        boolean infoRequested;
         SparseArray<MessageObject> messagesDict = new SparseArray<>();
         SparseArray<MessageObject> repliesMessagesDict = new SparseArray<>();
         SparseArray<ArrayList<Integer>> replyMessageOwners = new SparseArray<>();
@@ -3643,6 +3646,26 @@ public class ChatActivity extends BaseFragment implements
         items.add(index, getString(pinned ? R.string.UnpinMessage : R.string.PinMessage));
         options.add(index, pinned ? OPTION_UNPIN : OPTION_PIN);
         icons.add(index, pinned ? R.drawable.msg_unpin : R.drawable.msg_pin);
+        if (isRecommendations() && isFeedPage()) {
+            items.add(getString(R.string.FeedRecommendationsHide));
+            options.add(OPTION_HIDE_RECOMMENDED);
+            icons.add(R.drawable.msg_archive_hide);
+        }
+    }
+
+    /** The posts of channels that the user is not subscribed to. */
+    private boolean isRecommendations() {
+        return feedFolderId == FeedRecommendations.FOLDER_ID;
+    }
+
+    private void hideRecommendedChannel(long did) {
+        final FeedRecommendations recommendations = FeedController.getInstance(currentAccount).getRecommendations();
+        final TLRPC.Chat chat = getMessagesController().getChat(-did);
+        final ArrayList<FeedController.Pin> pins = recommendations.hideChannel(did);
+        final long focusedDialogId = feedFocus(did);
+        removeFeedPosts(0, Integer.MAX_VALUE);
+        feedFocus(focusedDialogId);
+        BulletinFactory.of(this).createUndoBulletin(AndroidUtilities.replaceTags(LocaleController.formatString(R.string.FeedRecommendationsHidden, chat != null ? chat.title : "")), true, () -> recommendations.showChannel(did, pins), null).show();
     }
 
     /** Switches the screen to another channel of the feed. Returns the previous one, to switch back. */
@@ -3743,6 +3766,9 @@ public class ChatActivity extends BaseFragment implements
             final FeedPeer peer = new FeedPeer(did, chat);
             peer.chatInfo = getMessagesController().getChatFull(chat.id);
             feedPeers.put(did, peer);
+            if (isRecommendations()) {
+                continue; // see loadRecommendedInfo
+            }
             if (peer.chatInfo == null) {
                 getMessagesStorage().loadChatInfo(chat.id, true, null, true, false, 0);
             }
@@ -3758,9 +3784,24 @@ public class ChatActivity extends BaseFragment implements
         return chatMode != MODE_PINNED || !pinnedMessageIds.isEmpty();
     }
 
+    /** The channel's settings (its reactions, its discussion) are requested only for posts that are really on the screen. */
+    private void loadRecommendedInfo(FeedPeer peer) {
+        if (!isRecommendations() || peer.infoRequested) {
+            return;
+        }
+        peer.infoRequested = true;
+        if (peer.chatInfo == null) {
+            getMessagesStorage().loadChatInfo(-peer.dialogId, true, null, true, false, 0);
+        }
+    }
+
     private void createFeedLoader() {
         if (feedLoader != null) {
             feedLoader.destroy();
+        }
+        if (isRecommendations()) {
+            feedLoader = new FeedRecommendationsLoader(currentAccount, this::onFeedLoaded);
+            return;
         }
         final ArrayList<Long> channels = new ArrayList<>();
         for (int i = 0; i < feedPeers.size(); i++) {
@@ -3855,7 +3896,7 @@ public class ChatActivity extends BaseFragment implements
     }
 
     private boolean isFeedPostUnread(MessageObject message) {
-        return !message.isOut() && message.getId() > FeedController.getInstance(currentAccount).getReadBoundary(message.getDialogId());
+        return !message.isOut() && message.getId() > FeedController.getInstance(currentAccount).getReadBoundary(feedFolderId, message.getDialogId());
     }
 
     private void processNewFeedPosts(ArrayList<MessageObject> posts, Runnable process) {
@@ -4010,7 +4051,7 @@ public class ChatActivity extends BaseFragment implements
         if (feedUnreadPending && loadType != 0) {
             for (int i = loaded.size() - 1; i >= 0; i--) {
                 final MessageObject message = loaded.get(i);
-                if (!message.isOut() && message.getId() > FeedController.getInstance(currentAccount).getReadBoundary(message.getDialogId())) {
+                if (!message.isOut() && message.getId() > FeedController.getInstance(currentAccount).getReadBoundary(feedFolderId, message.getDialogId())) {
                     feedUnreadObject = message;
                     break;
                 }
@@ -17668,7 +17709,7 @@ public class ChatActivity extends BaseFragment implements
             View view = chatListView.getChildAt(a);
             if (isFeed()) {
                 feedFocus(view instanceof ChatMessageCell ? ((ChatMessageCell) view).getMessageObject() : view instanceof ChatActionCell ? ((ChatActionCell) view).getMessageObject() : null);
-                currentReadMaxId = FeedController.getInstance(currentAccount).getReadBoundary(dialog_id);
+                currentReadMaxId = FeedController.getInstance(currentAccount).getReadBoundary(feedFolderId, dialog_id);
             }
             MessageObject messageObject = null;
             int adapterPosition = chatListView.getChildAdapterPosition(view);
@@ -17955,6 +17996,9 @@ public class ChatActivity extends BaseFragment implements
                     }
                     if (isFeed()) {
                         final FeedPeer peer = feedPeers.get(dialog_id);
+                        if (peer != null) {
+                            loadRecommendedInfo(peer);
+                        }
                         if (peer != null && maxPositiveUnreadId != Integer.MIN_VALUE) {
                             peer.visibleMaxId = Math.max(peer.visibleMaxId, maxPositiveUnreadId);
                             peer.visibleMaxDate = Math.max(peer.visibleMaxDate, maxUnreadDate);
@@ -18413,7 +18457,7 @@ public class ChatActivity extends BaseFragment implements
                 continue;
             }
             final SparseArray<MessageObject> dict = peer.dialogId == dialog_id ? messagesDict[0] : peer.messagesDict;
-            final int readBoundary = FeedController.getInstance(currentAccount).getReadBoundary(peer.dialogId);
+            final int readBoundary = FeedController.getInstance(currentAccount).getReadBoundary(feedFolderId, peer.dialogId);
             int counterDecrement = 0;
             for (int a = 0; a < dict.size(); a++) {
                 final int id = dict.keyAt(a);
@@ -19117,7 +19161,7 @@ public class ChatActivity extends BaseFragment implements
             query = true;
         }
 
-        if (query && isFeed() && (!FeedController.getInstance(currentAccount).isPostVisible(dialog_id, id) || repliesMessagesDict.get(id) != null && feedLoader.isFiltered(repliesMessagesDict.get(id)))) {
+        if (query && isFeed() && (!FeedController.getInstance(currentAccount).isPostVisible(feedFolderId, dialog_id, id) || repliesMessagesDict.get(id) != null && feedLoader.isFiltered(repliesMessagesDict.get(id)))) {
             openFeedPost(id, select);
             return;
         }
@@ -22848,7 +22892,7 @@ public class ChatActivity extends BaseFragment implements
             }
         } else if (id == NotificationCenter.feedPostsHidden) {
             final long did = (Long) args[0];
-            if (feedPeers.indexOfKey(did) >= 0) {
+            if (feedPeers.indexOfKey(did) >= 0 && !isRecommendations()) {
                 feedFocus(did);
                 removeFeedPosts((Integer) args[1], (Integer) args[2]);
             }
@@ -36821,6 +36865,12 @@ public class ChatActivity extends BaseFragment implements
                 });
                 builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
                 showDialog(builder.create());
+                break;
+            }
+            case OPTION_HIDE_RECOMMENDED: {
+                if (selectedObject != null) {
+                    hideRecommendedChannel(selectedObject.getDialogId());
+                }
                 break;
             }
             case OPTION_GIFT_ONCHAIN_OFFER_DECLINE: {
