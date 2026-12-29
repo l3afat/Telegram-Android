@@ -12254,8 +12254,6 @@
     <string name="FeedMainTheme">Главная тема</string>
     <string name="FeedMainThemeInfo">Главная тема открывается первой.</string>
     <string name="FeedMainThemeLast">Последняя открытая</string>
-    <string name="FeedMainThemeLeft">Самая левая</string>
-    <string name="FeedMainThemeRight">Самая правая</string>
     <string name="FeedPinAlert">Закрепить это сообщение в «%1$s»?</string>
     <string name="FeedFilterExceptionsInfo">На эти каналы фильтр не действует.</string>
     <string name="FeedRecommendations">Рекомендации</string>

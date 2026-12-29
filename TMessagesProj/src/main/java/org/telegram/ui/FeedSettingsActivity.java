@@ -138,11 +138,6 @@ public class FeedSettingsActivity extends UniversalFragment {
 
     private CharSequence getMainThemeName() {
         final int main = getFeed().getMainFolder();
-        if (main == FeedController.MAIN_LEFTMOST) {
-            return getString(R.string.FeedMainThemeLeft);
-        } else if (main == FeedController.MAIN_RIGHTMOST) {
-            return getString(R.string.FeedMainThemeRight);
-        }
         final MessagesController.DialogFilter theme = getFeed().getFolder(main);
         return theme != null ? theme.name : getString(R.string.FeedMainThemeLast);
     }
@@ -215,10 +210,6 @@ public class FeedSettingsActivity extends UniversalFragment {
         final ArrayList<String> names = new ArrayList<>();
         values.add(FeedController.MAIN_LAST_OPENED);
         names.add(getString(R.string.FeedMainThemeLast));
-        values.add(FeedController.MAIN_LEFTMOST);
-        names.add(getString(R.string.FeedMainThemeLeft));
-        values.add(FeedController.MAIN_RIGHTMOST);
-        names.add(getString(R.string.FeedMainThemeRight));
         for (MessagesController.DialogFilter theme : getFeed().getFolders()) {
             values.add(theme.id);
             names.add(theme.name);

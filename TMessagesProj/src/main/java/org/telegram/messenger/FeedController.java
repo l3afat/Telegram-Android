@@ -46,8 +46,6 @@ public class FeedController extends BaseController implements NotificationCenter
 
     /** Which folder the feed opens at: one of these or a folder's id. */
     public static final int MAIN_LAST_OPENED = 0;
-    public static final int MAIN_LEFTMOST = -1;
-    public static final int MAIN_RIGHTMOST = -2;
 
     private static final FeedController[] Instance = new FeedController[UserConfig.MAX_ACCOUNT_COUNT];
 
@@ -273,7 +271,7 @@ public class FeedController extends BaseController implements NotificationCenter
             }
             filters.load(preferences.getString(KEY_FILTERS, null));
             openedFolderId = preferences.getInt(KEY_OPENED_FOLDER, 0);
-            mainFolder = preferences.getInt(KEY_MAIN_FOLDER, MAIN_LAST_OPENED);
+            mainFolder = Math.max(MAIN_LAST_OPENED, preferences.getInt(KEY_MAIN_FOLDER, MAIN_LAST_OPENED)); // -1 and -2 were the leftmost and the rightmost ones
             recommendationsPlace = preferences.getInt(KEY_RECOMMENDATIONS_PLACE, 0);
             counterEnabled = preferences.getBoolean(KEY_COUNTER, true);
             loadPins(preferences.getString(KEY_PINS, null));
@@ -666,10 +664,7 @@ public class FeedController extends BaseController implements NotificationCenter
 
     /** The feed always opens at this folder. */
     public boolean isMainFolder(int folderId) {
-        if (folders.isEmpty()) {
-            return false;
-        }
-        return folderId == (mainFolder == MAIN_LEFTMOST ? folders.get(0).id : mainFolder == MAIN_RIGHTMOST ? folders.get(folders.size() - 1).id : mainFolder) && folderId != MAIN_LAST_OPENED;
+        return mainFolder != MAIN_LAST_OPENED && folderId == mainFolder;
     }
 
     public int getMainFolder() {
@@ -685,14 +680,7 @@ public class FeedController extends BaseController implements NotificationCenter
 
     /** The user comes to the feed: it opens at the main folder. */
     public void openMainFolder() {
-        if (folders.isEmpty()) {
-            return;
-        }
-        if (mainFolder == MAIN_LEFTMOST) {
-            setOpenedFolderId(folders.get(0).id);
-        } else if (mainFolder == MAIN_RIGHTMOST) {
-            setOpenedFolderId(folders.get(folders.size() - 1).id);
-        } else if (getFolder(mainFolder) != null) {
+        if (getFolder(mainFolder) != null) {
             setOpenedFolderId(mainFolder);
         }
     }
