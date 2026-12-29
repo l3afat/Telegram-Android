@@ -264,7 +264,7 @@ public class FiltersListBottomSheet extends BottomSheet implements NotificationC
         titleTextView.setEllipsize(TextUtils.TruncateAt.END);
         titleTextView.setPadding(AndroidUtilities.dp(24), 0, AndroidUtilities.dp(24), 0);
         titleTextView.setGravity(Gravity.CENTER_VERTICAL);
-        titleTextView.setText(LocaleController.getString(R.string.FilterChoose));
+        titleTextView.setText(LocaleController.getString(isFeed ? R.string.FeedThemeChoose : R.string.FilterChoose));
         titleTextView.setTypeface(AndroidUtilities.bold());
         containerView.addView(titleTextView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 50, Gravity.LEFT | Gravity.TOP, 0, 0, 40, 0));
 
@@ -483,7 +483,7 @@ public class FiltersListBottomSheet extends BottomSheet implements NotificationC
                 ThemeBind.drawableColorFilter(cell.getImageView(), drawable2, Theme.key_checkboxCheck, PorterDuff.Mode.MULTIPLY);
                 CombinedDrawable combinedDrawable = new CombinedDrawable(drawable1, drawable2);
                 ThemeBind.textColor(cell.getTextView(), Theme.key_windowBackgroundWhiteBlueText4);
-                cell.setTextAndIcon(LocaleController.getString(R.string.CreateNewFilter), combinedDrawable);
+                cell.setTextAndIcon(LocaleController.getString(isFeed ? R.string.FeedCreateFolder : R.string.CreateNewFilter), combinedDrawable);
             }
         }
     }

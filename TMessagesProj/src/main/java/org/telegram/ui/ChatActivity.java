@@ -362,6 +362,7 @@ import java.net.URLDecoder;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Calendar;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -3032,6 +3033,7 @@ public class ChatActivity extends BaseFragment implements
             .add(NotificationCenter.botForumDraftDelete)
             .add(NotificationCenter.joinedGroup)
             .add(NotificationCenter.feedPostsHidden)
+            .add(NotificationCenter.feedPinsUpdated)
             .addGlobal(NotificationCenter.emojiLoaded)
             .addGlobal(NotificationCenter.invalidateMotionBackground)
             .addGlobal(NotificationCenter.didSetNewWallpapper)
@@ -3053,11 +3055,7 @@ public class ChatActivity extends BaseFragment implements
                 Integer id = pinnedMessageIds.get(a);
                 MessageObject object = pinnedMessageObjects.get(id);
                 if (object != null) {
-                    MessageObject o = new MessageObject(object.currentAccount, object.messageOwner, true, false);
-                    o.replyMessageObject = object.replyMessageObject;
-                    o.mediaExists = object.mediaExists;
-                    o.attachPathExists = object.attachPathExists;
-                    messageObjects.add(o);
+                    messageObjects.add(copyPinnedMessage(object));
                 }
             }
             int loadIndex = lastLoadIndex++;
@@ -3071,7 +3069,7 @@ public class ChatActivity extends BaseFragment implements
                 needSelectFromMessageId = true;
             }
         } else if (isFeed()) {
-            for (int i = 0; i < feedPeers.size(); i++) {
+            for (int i = 0; i < feedPeers.size() && isFeedPage(); i++) {
                 getMessagesController().setLastCreatedDialogId(feedPeers.keyAt(i), false, true);
             }
         } else {
@@ -3452,9 +3450,10 @@ public class ChatActivity extends BaseFragment implements
         return getMediaDataController().isMessageFound(message.getId(), message.getDialogId() == mergeDialogId);
     }
 
-    /** The feed's folders change by swipe, but not in the search nor while posts or a text are being selected. */
+    /** The feed's folders change by swipe, but not in the search nor while posts, a text or a chat to share with are being selected. */
     public boolean canSwipeFeedFolders() {
-        return !isFeedSearching() && (actionBar == null || !actionBar.isActionModeShowed()) && (textSelectionHelper == null || !textSelectionHelper.isInSelectionMode());
+        return !isFeedSearching() && (actionBar == null || !actionBar.isActionModeShowed()) && (textSelectionHelper == null || !textSelectionHelper.isInSelectionMode()) &&
+                (quickShareSelectorOverlay == null || !quickShareSelectorOverlay.isActive());
     }
 
     private Runnable feedScrollListener;
@@ -3490,6 +3489,160 @@ public class ChatActivity extends BaseFragment implements
 
     public boolean isFeed() {
         return feedFolderId != 0;
+    }
+
+    /** A folder on the main screen, not the list of its pinned posts. */
+    private boolean isFeedPage() {
+        return isFeed() && chatMode == MODE_DEFAULT;
+    }
+
+    // The posts pinned in the feed are shown by the same code as the pinned messages of a chat. It relies on newer messages
+    // having greater ids, which is not so for posts of different channels, so here pinnedMessageIds has numbers in the order
+    // of the pinned posts instead: the newest one has the greatest.
+
+    private static final int FEED_PIN_ID = 1_500_000_000;
+    private static final int FEED_PIN_STEP = 4;
+
+    private void updateFeedPins() {
+        final MessageObject current = pinnedMessageObjects.get(currentPinnedMessageId);
+        final ArrayList<MessageObject> pins = FeedController.getInstance(currentAccount).getPinnedPosts(feedFolderId);
+        pinnedMessageIds.clear();
+        pinnedMessageObjects.clear();
+        currentPinnedMessageId = 0;
+        forceNextPinnedMessageId = 0;
+        for (int i = 0; i < pins.size(); i++) {
+            final int id = FEED_PIN_ID + FEED_PIN_STEP * (pins.size() - 1 - i);
+            pinnedMessageIds.add(id);
+            pinnedMessageObjects.put(id, pins.get(i));
+            if (isSameMessage(current, pins.get(i))) {
+                currentPinnedMessageId = id;
+            }
+        }
+        loadedPinnedMessagesCount = totalPinnedMessagesCount = pins.size();
+        pinnedEndReached = true;
+    }
+
+    /** The place of a post among the numbers of the pinned ones. */
+    private int getFeedPinOrder(MessageObject message) {
+        if (message == null || message.getId() <= 0 || pinnedMessageIds.isEmpty()) {
+            return Integer.MIN_VALUE;
+        }
+        for (int i = 0; i < pinnedMessageIds.size(); i++) {
+            final int id = pinnedMessageIds.get(i);
+            final MessageObject pin = pinnedMessageObjects.get(id);
+            if (isSameMessage(pin, message) || pin.getGroupId() != 0 && pin.getGroupId() == message.getGroupId()) {
+                return id;
+            }
+            if (FeedController.comparePosts(message.messageOwner.date, message.getDialogId(), message.getId(), pin.messageOwner.date, pin.getDialogId(), pin.getId()) > 0) {
+                return id + FEED_PIN_STEP / 2;
+            }
+        }
+        return FEED_PIN_ID - FEED_PIN_STEP / 2;
+    }
+
+    private void onFeedPinsUpdated() {
+        updateFeedPins();
+        if (chatMode == MODE_PINNED) {
+            updateFeedPinnedList();
+            return;
+        }
+        if (chatListView == null || fragmentView == null) {
+            return;
+        }
+        if (pinnedMessageIds.isEmpty()) {
+            hidePinnedMessageView(true);
+        } else {
+            updateMessagesVisiblePart(false);
+            updatePinnedMessageView(!paused);
+        }
+        updatePinnedListButton(true);
+        updateVisibleRows();
+    }
+
+    private void updateFeedPinnedList() {
+        if (pinnedMessageIds.isEmpty()) {
+            if (isFinishing()) {
+                return;
+            }
+            if (parentLayout != null && parentLayout.getLastFragment() == this) {
+                finishFragment();
+            } else {
+                removeSelfFromStack();
+            }
+            return;
+        }
+        final long focusedDialogId = dialog_id;
+        for (int i = 0; i < feedPeers.size(); i++) {
+            final ArrayList<Integer> removed = new ArrayList<>();
+            for (int a = 0; a < messages.size(); a++) {
+                final MessageObject message = messages.get(a);
+                if (message.getId() > 0 && message.getDialogId() == feedPeers.keyAt(i) && !containsMessage(pinnedMessageObjects.values(), message)) {
+                    removed.add(message.getId());
+                }
+            }
+            final ArrayList<MessageObject> added = new ArrayList<>();
+            for (int a = 0; a < pinnedMessageIds.size(); a++) {
+                final MessageObject pin = pinnedMessageObjects.get(pinnedMessageIds.get(a));
+                if (pin.getDialogId() == feedPeers.keyAt(i) && !containsMessage(messages, pin)) {
+                    added.add(copyPinnedMessage(pin));
+                }
+            }
+            feedFocus(feedPeers.keyAt(i));
+            if (!removed.isEmpty()) {
+                processDeletedMessages(removed, -dialog_id, false, false);
+            }
+            if (!added.isEmpty()) {
+                processNewMessages(added);
+            }
+        }
+        feedFocus(focusedDialogId);
+        if (avatarContainer != null) {
+            avatarContainer.setTitle(LocaleController.formatPluralString("PinnedMessagesCount", getPinnedMessagesCount()));
+        }
+    }
+
+    private static boolean containsMessage(Collection<MessageObject> list, MessageObject message) {
+        for (MessageObject other : list) {
+            if (isSameMessage(other, message)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static MessageObject copyPinnedMessage(MessageObject object) {
+        final MessageObject copy = new MessageObject(object.currentAccount, object.messageOwner, true, false);
+        copy.replyMessageObject = object.replyMessageObject;
+        copy.mediaExists = object.mediaExists;
+        copy.attachPathExists = object.attachPathExists;
+        return copy;
+    }
+
+    /** Posts are pinned in the folder and not in their channels, and the item has a place of its own. There is nothing to report here. */
+    private void updateFeedMenu(ArrayList<Integer> icons, ArrayList<CharSequence> items, ArrayList<Integer> options) {
+        final MessageObject message = selectedObject;
+        for (int i = options.size() - 1; i >= 0; i--) {
+            final int option = options.get(i);
+            if (option == OPTION_PIN || option == OPTION_UNPIN || option == OPTION_REPORT_CHAT) {
+                icons.remove(i);
+                items.remove(i);
+                options.remove(i);
+            }
+        }
+        if (message == null || message.getId() <= 0 || message.contentType != 0 || message.isSponsored() || message.messageOwner.action != null && !(message.messageOwner.action instanceof TLRPC.TL_messageActionEmpty)) {
+            return;
+        }
+        int index = options.indexOf(OPTION_COPY_LINK) + 1;
+        if (index == 0) {
+            index = options.indexOf(OPTION_DELETE);
+            if (index < 0) {
+                index = options.size();
+            }
+        }
+        final boolean pinned = FeedController.getInstance(currentAccount).isPinned(feedFolderId, message);
+        items.add(index, getString(pinned ? R.string.UnpinMessage : R.string.PinMessage));
+        options.add(index, pinned ? OPTION_UNPIN : OPTION_PIN);
+        icons.add(index, pinned ? R.drawable.msg_unpin : R.drawable.msg_pin);
     }
 
     /** Switches the screen to another channel of the feed. Returns the previous one, to switch back. */
@@ -3601,7 +3754,8 @@ public class ChatActivity extends BaseFragment implements
             return false;
         }
         createFeedLoader();
-        return true;
+        updateFeedPins();
+        return chatMode != MODE_PINNED || !pinnedMessageIds.isEmpty();
     }
 
     private void createFeedLoader() {
@@ -3645,6 +3799,7 @@ public class ChatActivity extends BaseFragment implements
             }
         }
         clearChatData(true);
+        updateFeedPins();
         createFeedLoader();
         feedFirstLoad();
     }
@@ -3977,7 +4132,7 @@ public class ChatActivity extends BaseFragment implements
         }
         getNotificationCenter().removePostponeNotificationsCallback(postponeNotificationsWhileLoadingCallback);
         if (isFeed()) {
-            for (int i = 0; i < feedPeers.size(); i++) {
+            for (int i = 0; i < feedPeers.size() && isFeedPage(); i++) {
                 getMessagesController().setLastCreatedDialogId(feedPeers.keyAt(i), false, false);
             }
             if (feedLoader != null) {
@@ -7587,13 +7742,13 @@ public class ChatActivity extends BaseFragment implements
                                     messageObject = ((ChatActionCell) view).getMessageObject();
                                 }
                                 if (messageObject != null) {
-                                    if (forceNextPinnedMessageId == messageObject.getId()) {
+                                    if (forceNextPinnedMessageId == (isFeed() ? getFeedPinOrder(messageObject) : messageObject.getId())) {
                                         foundForceNextPinnedView = true;
                                         break;
                                     }
                                 }
                             }
-                            if (!foundForceNextPinnedView && messageObject != null && messageObject.getId() < forceNextPinnedMessageId) {
+                            if (!foundForceNextPinnedView && messageObject != null && (isFeed() ? getFeedPinOrder(messageObject) : messageObject.getId()) < forceNextPinnedMessageId) {
                                 forceNextPinnedMessageId = 0;
                             }
                         }
@@ -8796,7 +8951,7 @@ public class ChatActivity extends BaseFragment implements
             chatActivityEnterView.setFieldText(textToSet);
             textToSet = null;
         }
-        if (inPreviewMode || isInsideContainer || isFeed()) {
+        if (inPreviewMode || isInsideContainer || isFeedPage()) {
             chatActivityEnterView.setVisibility(View.INVISIBLE);
         }
         if (!ChatObject.isChannel(currentChat) || currentChat.megagroup) {
@@ -12714,6 +12869,14 @@ public class ChatActivity extends BaseFragment implements
                 if (!forceScrollToFirst) {
                     forceNextPinnedMessageId = -forceNextPinnedMessageId;
                 }
+                if (isFeed()) {
+                    final MessageObject pinnedPost = pinnedMessageObjects.get(currentPinned);
+                    if (pinnedPost == null) {
+                        return;
+                    }
+                    feedFocus(pinnedPost);
+                    currentPinned = pinnedPost.getId();
+                }
                 scrollToMessageId(currentPinned, 0, true, 0, true, forceNextPinnedMessageId);
                 updateMessagesVisiblePart(false);
             }
@@ -12837,7 +13000,9 @@ public class ChatActivity extends BaseFragment implements
                 return;
             }
             boolean allowPin;
-            if (currentChat != null) {
+            if (isFeed()) {
+                allowPin = true;
+            } else if (currentChat != null) {
                 allowPin = ChatObject.canPinMessages(currentChat) && (!currentChat.monoforum /*|| ChatObject.canManageMonoForum(currentAccount, currentChat)*/);
             } else if (currentEncryptedChat == null) {
                 if (userInfo != null) {
@@ -12926,7 +13091,7 @@ public class ChatActivity extends BaseFragment implements
     }
 
     private void openPinnedMessagesList(boolean preview) {
-        if (getParentActivity() == null || parentLayout == null || parentLayout.getLastFragment() != this || pinnedMessageIds.isEmpty()) {
+        if (getParentActivity() == null || parentLayout == null || !isFeed() && parentLayout.getLastFragment() != this || pinnedMessageIds.isEmpty()) {
             return;
         }
         Bundle bundle = new Bundle();
@@ -12936,6 +13101,11 @@ public class ChatActivity extends BaseFragment implements
             bundle.putLong("user_id", currentUser.id);
         }
         bundle.putInt("chatMode", MODE_PINNED);
+        if (isFeed()) {
+            bundle.putInt("feed_folder", feedFolderId);
+            final MessageObject newest = pinnedMessageObjects.get(pinnedMessageIds.get(0));
+            bundle.putLong("chat_id", -newest.getDialogId());
+        }
         ChatActivity fragment = new ChatActivity(bundle);
         fragment.pinnedMessageIds = new ArrayList<>(pinnedMessageIds);
         fragment.pinnedMessageObjects = new HashMap<>(pinnedMessageObjects);
@@ -12962,6 +13132,9 @@ public class ChatActivity extends BaseFragment implements
         fragment.chatActivityDelegate = new ChatActivityDelegate() {
             @Override
             public void openReplyMessage(int mid) {
+                if (isFeed()) {
+                    feedFocus(fragment.getDialogId());
+                }
                 scrollToMessageId(mid, 0, true, 0, true, 0);
             }
 
@@ -12972,7 +13145,24 @@ public class ChatActivity extends BaseFragment implements
 
             @Override
             public void onUnpin(boolean all, boolean hide) {
-                if (all) {
+                if (all && isFeed()) {
+                    if (pinBulletin != null) {
+                        pinBulletin.hide();
+                    }
+                    final int count = getPinnedMessagesCount();
+                    final ArrayList<FeedController.Pin> removed = FeedController.getInstance(currentAccount).unpinAll(feedFolderId);
+                    showPinBulletin = true;
+                    final int tag = ++pinBullerinTag;
+                    final Runnable onHidden = () -> {
+                        if (tag == pinBullerinTag) {
+                            pinBulletin = null;
+                        }
+                    };
+                    pinBulletin = BulletinFactory.createUnpinAllMessagesBulletin(ChatActivity.this, count, false, () -> {
+                        FeedController.getInstance(currentAccount).restorePins(feedFolderId, removed);
+                        onHidden.run();
+                    }, onHidden, themeDelegate);
+                } else if (all) {
                     ArrayList<Integer> ids = new ArrayList<>(pinnedMessageIds);
                     ArrayList<MessageObject> objects = new ArrayList<>(pinnedMessageObjects.values());
                     if (hide) {
@@ -17550,7 +17740,9 @@ public class ChatActivity extends BaseFragment implements
 
             if (messageCell != null) {
                 messageObject = messageCell.getMessageObject();
-                if (messageObject.getDialogId() == dialog_id && messageObject.getId() > maxVisibleId) {
+                if (isFeed()) {
+                    maxVisibleId = Math.max(maxVisibleId, getFeedPinOrder(messageObject));
+                } else if (messageObject.getDialogId() == dialog_id && messageObject.getId() > maxVisibleId) {
                     maxVisibleId = messageObject.getId();
                     maxVisibleMessageObject = messageObject;
                 }
@@ -17653,7 +17845,9 @@ public class ChatActivity extends BaseFragment implements
             } else if (view instanceof ChatActionCell) {
                 ChatActionCell cell = (ChatActionCell) view;
                 messageObject = cell.getMessageObject();
-                if (messageObject != null && messageObject.getDialogId() == dialog_id && messageObject.getId() > maxVisibleId) {
+                if (isFeed()) {
+                    maxVisibleId = Math.max(maxVisibleId, getFeedPinOrder(messageObject));
+                } else if (messageObject != null && messageObject.getDialogId() == dialog_id && messageObject.getId() > maxVisibleId) {
                     maxVisibleId = Math.max(maxVisibleId, messageObject.getId());
                 }
                 hasTopicSeparator = cell.topicSeparator != null;
@@ -17827,7 +18021,7 @@ public class ChatActivity extends BaseFragment implements
         currentPinnedMessageId = 0;
         if (!pinnedMessageIds.isEmpty() || (isTopic && maxPinnedMessageId != 0)) {
             if (maxVisibleId == Integer.MIN_VALUE) {
-                if (startLoadFromMessageId != 0) {
+                if (startLoadFromMessageId != 0 && !isFeed()) {
                     maxVisibleId = startLoadFromMessageId;
                 } else if (!pinnedMessageIds.isEmpty()) {
                     maxVisibleId = pinnedMessageIds.get(0) + 1;
@@ -18104,7 +18298,7 @@ public class ChatActivity extends BaseFragment implements
         invalidateChatListViewTopPadding();
         if (isFeed()) {
             updateFeedNoForwards();
-            if (!firstLoading && !paused && !getMessagesController().ignoreSetOnline) {
+            if (isFeedPage() && !firstLoading && !paused && !getMessagesController().ignoreSetOnline) {
                 markFeedPostsAsRead(inLayout);
             }
         } else if (!firstLoading && !paused && !inPreviewMode && (chatMode == 0 || chatMode == MODE_SUGGESTIONS) && !getMessagesController().ignoreSetOnline) {
@@ -22591,6 +22785,14 @@ public class ChatActivity extends BaseFragment implements
             // about the screen of one chat; posts read outside the feed come with feedPostsHidden
             return;
         }
+        if (id == NotificationCenter.feedPinsUpdated) {
+            onFeedPinsUpdated();
+            return;
+        }
+        if (chatMode == MODE_PINNED && (id == NotificationCenter.didReceiveNewMessages || id == NotificationCenter.messageReceivedByServer || id == NotificationCenter.feedPostsHidden ||
+                id == NotificationCenter.historyCleared || id == NotificationCenter.removeAllMessagesFromDialog || id == NotificationCenter.messagesDeleted)) {
+            return; // only what is pinned is here, see feedPinsUpdated
+        }
         if (id == NotificationCenter.chatSearchResultsAvailable) {
             // the screen goes to the found post, and stays with its channel
             if (classGuid == (Integer) args[0] && (Boolean) args[6]) {
@@ -23081,7 +23283,7 @@ public class ChatActivity extends BaseFragment implements
             forwardEndReached[0] = false;
             hideForwardEndReached = true;
         }
-        if (isFeed()) {
+        if (isFeedPage()) {
             if (load_type != 1) {
                 endReached[0] = cacheEndReached[0] = feedOlderEnded;
             }
@@ -23863,7 +24065,7 @@ public class ChatActivity extends BaseFragment implements
                     }
                 }
 
-                if (paused && isFeed()) {
+                if (paused && isFeedPage()) {
                     // pages of the feed are loaded while they are not on the screen, and are already in their places
                     scrollToTopOnResume = false;
                     scrollToTopUnReadOnResume = false;
@@ -30222,7 +30424,9 @@ public class ChatActivity extends BaseFragment implements
             updateActionModeTitle();
         } else if (chatMode == MODE_PINNED) {
             boolean allowPin;
-            if (currentChat != null) {
+            if (isFeed()) {
+                allowPin = true;
+            } else if (currentChat != null) {
                 allowPin = ChatObject.canPinMessages(currentChat) && (!currentChat.monoforum /*|| ChatObject.canManageMonoForum(currentAccount, currentChat)*/);
             } else {
                 if (userInfo != null) {
@@ -30477,7 +30681,7 @@ public class ChatActivity extends BaseFragment implements
                     muteItemGap.setVisibility(View.VISIBLE);
                 }
             }
-            if (isInsideContainer || forceNoBottom || isFeed()) {
+            if (isInsideContainer || forceNoBottom || isFeedPage()) {
                 bottomChannelButtonsLayout.setVisibility(View.GONE);
                 chatActivityEnterView.setVisibility(View.GONE);
             } else if (isReport()) {
@@ -30815,7 +31019,7 @@ public class ChatActivity extends BaseFragment implements
     }
 
     private void updatePinnedMessageView(boolean animated, int animateToNext) {
-        if (currentEncryptedChat != null || chatMode != 0 || isFeed()) {
+        if (currentEncryptedChat != null || chatMode != 0) {
             return;
         }
         int pinned_msg_id;
@@ -30846,7 +31050,7 @@ public class ChatActivity extends BaseFragment implements
         String callLink = callLink(pinnedMessageObject);
         pinnedMessageButtonShown = botButton != null || !TextUtils.isEmpty(callLink);
         SharedPreferences preferences = MessagesController.getNotificationsSettings(currentAccount);
-        if ((threadMessageObject == null || isTopic) && (chatInfo == null && userInfo == null || pinned_msg_id == 0 || !pinnedMessageIds.isEmpty() && pinnedMessageIds.get(0) == preferences.getInt("pin_" + dialog_id, 0)) || isReport() || actionBar != null && (actionBar.isActionModeShowed() || actionBar.isSearchFieldVisible())) {
+        if ((threadMessageObject == null || isTopic) && (isFeed() ? pinned_msg_id == 0 : chatInfo == null && userInfo == null || pinned_msg_id == 0 || !pinnedMessageIds.isEmpty() && pinnedMessageIds.get(0) == preferences.getInt("pin_" + dialog_id, 0)) || isReport() || actionBar != null && (actionBar.isActionModeShowed() || actionBar.isSearchFieldVisible())) {
             changed = hidePinnedMessageView(animated);
         } else {
             if (pinnedMessageView == null) {
@@ -30890,6 +31094,9 @@ public class ChatActivity extends BaseFragment implements
                     buttonTextView.setText(string);
                     final MessageObject buttonMessage = pinnedMessageObject;
                     buttonTextView.setOnClickListener(e -> {
+                        if (isFeed()) {
+                            feedFocus(buttonMessage);
+                        }
                         if (getParentActivity() == null || bottomChannelButtonsLayout.getVisibility() == View.VISIBLE &&
                                 !TLKeyboardHelper.isType(botButton, TL_keyboard.TL_inlineButtonTypeSwitchInline.class) &&
                                 !TLKeyboardHelper.isType(botButton, TL_keyboard.TL_inlineButtonTypeCallback.class) &&
@@ -30903,6 +31110,9 @@ public class ChatActivity extends BaseFragment implements
                         chatActivityEnterView.didPressedBotButton(botButton, buttonMessage, buttonMessage);
                     });
                     buttonTextView.setOnLongClickListener(e -> {
+                        if (isFeed()) {
+                            feedFocus(buttonMessage);
+                        }
                         final TL_keyboard.TL_inlineButtonTypeUrl buttonTypeUrl = TLKeyboardHelper.getType(botButton, TL_keyboard.TL_inlineButtonTypeUrl.class);
                         if (getParentActivity() == null || bottomChannelButtonsLayout.getVisibility() == View.VISIBLE &&
                                 buttonTypeUrl == null &&
@@ -32383,8 +32593,10 @@ public class ChatActivity extends BaseFragment implements
         }
 
         if (isFeed()) {
-            setFeedVisible(true);
-            onFeedOpened();
+            if (isFeedPage()) {
+                setFeedVisible(true);
+                onFeedOpened();
+            }
         } else {
             if (chatMode == 0) {
                 getNotificationsController().setOpenedDialogId(dialog_id, getTopicId());
@@ -32486,14 +32698,14 @@ public class ChatActivity extends BaseFragment implements
 
     @Override
     public void removeSelfFromStack(boolean immediate) {
-        if (!isFeed()) { // a page of the main screen
+        if (!isFeedPage()) { // a page of the main screen
             super.removeSelfFromStack(immediate);
         }
     }
 
     @Override
     public boolean finishFragment(boolean animated) {
-        return !isFeed() && super.finishFragment(animated);
+        return !isFeedPage() && super.finishFragment(animated);
     }
 
     @Override
@@ -32581,8 +32793,10 @@ public class ChatActivity extends BaseFragment implements
         }
         Bulletin.removeDelegate(this);
         if (isFeed()) {
-            setFeedVisible(false);
-            onFeedClosed();
+            if (isFeedPage()) {
+                setFeedVisible(false);
+                onFeedClosed();
+            }
         } else {
             getMessagesController().setLastVisibleDialogId(dialog_id, chatMode == MODE_SCHEDULED, false);
         }
@@ -35906,6 +36120,14 @@ public class ChatActivity extends BaseFragment implements
         if (pinBulletin != null) {
             pinBulletin.hide(false, 0);
         }
+        if (isFeed()) {
+            final ArrayList<FeedController.Pin> removed = FeedController.getInstance(currentAccount).unpin(feedFolderId, messageObject);
+            pinBulletin = BulletinFactory.createUnpinMessageBulletin(this, () -> {
+                FeedController.getInstance(currentAccount).restorePins(feedFolderId, removed);
+                pinBulletin = null;
+            }, () -> pinBulletin = null, themeDelegate).show();
+            return;
+        }
         ArrayList<MessageObject> objects = new ArrayList<>();
         objects.add(selectedObject);
         ArrayList<Integer> ids = new ArrayList<>();
@@ -36521,8 +36743,13 @@ public class ChatActivity extends BaseFragment implements
                 builder.setDimAlpha(.5f);
                 builder.setOnPreDismissListener(di -> dimBehindView(false));
 
+                final MessageObject postToPin = selectedObjectGroup != null && !selectedObjectGroup.messages.isEmpty() ? selectedObjectGroup.messages.get(0) : selectedObject;
                 final boolean[] checks;
-                if (currentUser != null) {
+                if (isFeed()) {
+                    final MessagesController.DialogFilter folder = FeedController.getInstance(currentAccount).getFolder(feedFolderId);
+                    builder.setMessage(LocaleController.formatString(R.string.FeedPinAlert, folder != null ? folder.name : ""));
+                    checks = null;
+                } else if (currentUser != null) {
                     if (currentPinnedMessageId != 0 && mid < currentPinnedMessageId) {
                         builder.setMessage(LocaleController.getString(R.string.PinOldMessageAlert));
                     } else {
@@ -36578,7 +36805,11 @@ public class ChatActivity extends BaseFragment implements
                     checks = new boolean[]{false, true};
                 }
                 builder.setPositiveButton(LocaleController.getString(R.string.PinMessage), (dialogInterface, i) -> {
-                    getMessagesController().pinMessage(currentChat, currentUser, mid, false, !checks[1], checks[0]);
+                    if (isFeed()) {
+                        FeedController.getInstance(currentAccount).pin(feedFolderId, postToPin);
+                    } else {
+                        getMessagesController().pinMessage(currentChat, currentUser, mid, false, !checks[1], checks[0]);
+                    }
                     Bulletin bulletin = BulletinFactory.createPinMessageBulletin(this, themeDelegate);
                     bulletin.show();
                     View view = bulletin.getLayout();
@@ -37878,6 +38109,7 @@ public class ChatActivity extends BaseFragment implements
         }
         if (isFeed()) {
             searchInFeed(searchingQuery = (text == null ? "" : text), !TextUtils.isEmpty(text));
+            updatePinnedMessageView(true);
             return;
         }
         getMediaDataController().searchMessagesInChat(searchingQuery = (text == null ? "" : text), dialog_id, mergeDialogId, classGuid, 0, threadMessageId, false, searchingUserMessages, searchingChatMessages, !TextUtils.isEmpty(text), searchingReaction);
@@ -40327,7 +40559,7 @@ public class ChatActivity extends BaseFragment implements
                     messageCell.isForumGeneral = ChatObject.isForum(currentChat) && isTopic && getTopicId() == 1;
                     messageCell.isThreadChat = (threadMessageId != 0 || messageCell.isForum && isTopic) && !messageCell.isMonoForum;
                     messageCell.hasDiscussion = chatMode != MODE_SCHEDULED && chatMode != MODE_WELCOME_MESSAGES && ChatObject.isChannel(currentChat) && currentChat.has_link && !currentChat.megagroup;
-                    messageCell.isPinned = chatMode == 0 && (pinnedMessageObjects.containsKey(message.getId()) || groupedMessages != null && !groupedMessages.messages.isEmpty() && pinnedMessageObjects.containsKey(groupedMessages.messages.get(0).getId()));
+                    messageCell.isPinned = chatMode == 0 && (isFeed() ? FeedController.getInstance(currentAccount).isPinned(feedFolderId, message) : pinnedMessageObjects.containsKey(message.getId()) || groupedMessages != null && !groupedMessages.messages.isEmpty() && pinnedMessageObjects.containsKey(groupedMessages.messages.get(0).getId()));
                     messageCell.linkedChatId = chatMode != MODE_SCHEDULED && chatMode != MODE_WELCOME_MESSAGES && chatInfo != null ? chatInfo.linked_chat_id : 0;
                     if (chatMode == MODE_SEARCH && searchType == SEARCH_MY_MESSAGES) {
                         messageCell.isRepliesChat = UserObject.isReplyUser(message.getDialogId());
@@ -48948,6 +49180,9 @@ public class ChatActivity extends BaseFragment implements
             options.add(OPTION_WELCOME_REVERT);
             icons.add(R.drawable.outline_revert_24);
         }
+        if (isFeed()) {
+            updateFeedMenu(icons, items, options);
+        }
     }
 
     private boolean showWelcomeMessageRevertOption(MessageObject messageObject) {
@@ -48997,7 +49232,7 @@ public class ChatActivity extends BaseFragment implements
     /* */
 
     private float calculateInputIslandHeight(boolean target) {
-        if (isFeed()) { // the tabs of the main screen are in place of the input field
+        if (isFeedPage()) { // the tabs of the main screen are in place of the input field
             final float search = target
                 ? (bottomViewsVisibilityController.getCurrentPriorityContainerId() == MESSAGE_SEARCH_CONTAINER ? 1 : 0)
                 : bottomViewsVisibilityController.getVisibility(MESSAGE_SEARCH_CONTAINER);
@@ -49213,7 +49448,7 @@ public class ChatActivity extends BaseFragment implements
 
     /** The feed has a header of its own: this one only shows the search and the actions for the selected posts. */
     private void checkUi_feedHeader() {
-        if (!isFeed()) {
+        if (!isFeedPage()) {
             return;
         }
         final float actionModeFactor = actionBar.getActionModeFactor();
@@ -49229,7 +49464,7 @@ public class ChatActivity extends BaseFragment implements
     }
 
     private void checkUi_avatarContainerVisibility() {
-        if (avatarContainer != null && isFeed()) {
+        if (avatarContainer != null && isFeedPage()) {
             avatarContainer.setVisibility(View.GONE);
         } else if (avatarContainer != null) {
             final float factor1 = 1f - actionBar.getActionModeFactor();
@@ -49366,7 +49601,7 @@ public class ChatActivity extends BaseFragment implements
             bottomOverlay.setTranslationY(dp(54) * hideFactor);
         }
         if (chatInputViewsContainer != null) {
-            chatInputViewsContainer.setInputBubbleAlpha((int) (255 * (1f - hideFactor) * (isFeed() ? bottomViewsVisibilityController.getVisibility(MESSAGE_SEARCH_CONTAINER) : 1f)));
+            chatInputViewsContainer.setInputBubbleAlpha((int) (255 * (1f - hideFactor) * (isFeedPage() ? bottomViewsVisibilityController.getVisibility(MESSAGE_SEARCH_CONTAINER) : 1f)));
             chatInputViewsContainer.setInputBubbleTranslationY(dp(54) * hideFactor);
         }
         updateEnterViewGestureExclusionRects();

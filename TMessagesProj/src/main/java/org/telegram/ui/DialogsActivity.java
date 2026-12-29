@@ -6701,7 +6701,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         archiveItem = otherItem.addSubItem(archive, R.drawable.msg_archive, LocaleController.getString(R.string.Archive));
         pin2Item = otherItem.addSubItem(pin2, R.drawable.msg_pin, LocaleController.getString(R.string.DialogPin));
         addToFolderItem = otherItem.addSubItem(add_to_folder, R.drawable.msg_addfolder, LocaleController.getString(R.string.FilterAddTo));
-        addToFeedItem = otherItem.addSubItem(add_to_feed, R.drawable.msg_channel, LocaleController.getString(R.string.FeedAdd));
+        addToFeedItem = otherItem.addSubItem(add_to_feed, R.drawable.msg_feed, LocaleController.getString(R.string.FeedAdd));
         removeFromFolderItem = otherItem.addSubItem(remove_from_folder, R.drawable.msg_removefolder, LocaleController.getString(R.string.FilterRemoveFrom));
         readItem = otherItem.addSubItem(read, R.drawable.msg_markread, LocaleController.getString(R.string.MarkAsRead));
         clearItem = otherItem.addSubItem(clear, R.drawable.msg_clear, LocaleController.getString(R.string.ClearHistory));
@@ -8677,7 +8677,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
 
         if (FeedController.getInstance(currentAccount).canAdd(dialogId)) {
             ActionBarMenuSubItem addToFeedItem = new ActionBarMenuSubItem(getParentActivity(), false, false);
-            addToFeedItem.setTextAndIcon(LocaleController.getString(R.string.FeedAdd), R.drawable.msg_channel);
+            addToFeedItem.setTextAndIcon(LocaleController.getString(R.string.FeedAdd), R.drawable.msg_feed);
             addToFeedItem.setMinimumWidth(160);
             addToFeedItem.setOnClickListener(e -> {
                 finishPreviewFragment();

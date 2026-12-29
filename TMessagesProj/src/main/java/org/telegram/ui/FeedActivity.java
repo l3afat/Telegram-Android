@@ -48,7 +48,6 @@ import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.ActionBarMenu;
 import org.telegram.ui.ActionBar.ActionBarMenuItem;
-import org.telegram.ui.ActionBar.ActionBarPopupWindow;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleTextView;
@@ -76,7 +75,6 @@ import org.telegram.utils.glass.BaseFragmentSimpleGlass;
 import org.telegram.utils.glass.GlassEngine;
 import org.telegram.utils.glass.positions.GlassPositionsArray;
 import org.telegram.utils.glass.source.GlassSourceColor;
-import org.telegram.utils.glass.source.GlassSourceCrossfade;
 import org.telegram.utils.glass.source.GlassSourceRenderNode;
 
 import java.util.ArrayList;
@@ -94,11 +92,14 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
 
     private static final int ITEM_SEARCH = 1;
     private static final int ITEM_DONE = 2;
+    private static final int ITEM_SETTINGS = 3;
 
     private static final int ANIMATOR_DONE = 0;
 
     /** How much of the feed's top is covered by the tabs, under the header: as in a group with topics. */
     private static final int TABS_FEED_HEIGHT_DP = DialogsActivity.FILTER_TABS_HEIGHT + 7;
+    /** The search and the settings, together with their glass and the margins of the name. */
+    private static final int HEADER_BUTTONS_WIDTH_DP = 108;
     /** The folders that were opened lately keep their posts and place, like chats one has gone back from. */
     private static final int MAX_CACHED_PAGES = 3;
 
@@ -108,7 +109,7 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
     private ChatAvatarContainer avatarContainer;
     private final AvatarDrawable avatarDrawable = new AvatarDrawable();
     private ActionBarMenuItem searchItem;
-    private ActionBarPopupWindow.ActionBarPopupWindowLayout optionsLayout;
+    private ActionBarMenuItem settingsItem;
     private ActionBarMenuItem doneItem;
     private ItemOptions folderOptions;
 
@@ -156,6 +157,7 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
 
     @Override
     public boolean onFragmentCreate() {
+        getFeed().openMainFolder();
         getNotificationCenter().addWeakObserver(this, NotificationCenter.feedFoldersUpdated);
         getNotificationCenter().addWeakObserver(this, NotificationCenter.feedFiltersUpdated);
         getNotificationCenter().addWeakObserver(this, NotificationCenter.feedUnreadUpdated);
@@ -241,8 +243,8 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
         actionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick() {
             @Override
             public void onItemClick(int id) {
-                if (id == -1) {
-                    openOptions();
+                if (id == ITEM_SETTINGS) {
+                    presentFragment(new FeedSettingsActivity());
                 } else if (id == ITEM_SEARCH) {
                     openSearch();
                 } else if (id == ITEM_DONE) {
@@ -251,17 +253,7 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
             }
         });
 
-        // the header of a chat: the avatar and the name between the buttons, as wide as they need;
-        // there is no way back from here, the menu is in the place of that button
-        actionBar.setBackButtonImage(R.drawable.ic_ab_other);
-        actionBar.setBackButtonContentDescription(LocaleController.getString(R.string.AccDescrMoreOptions));
-        actionBar.getBackButton().setPadding(0, 0, 0, 0);
-        actionBar.getBackButton().setOnLongClickListener(v -> {
-            openOptions();
-            return true;
-        });
-        createOptions(context);
-
+        // the header of a chat without a way back: the avatar and the name take all the place that the buttons leave
         avatarContainer = new ChatAvatarContainer(context, this, false, resourceProvider) {
             @Override
             protected boolean canSearch() {
@@ -281,49 +273,27 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
         avatarContainer.setGlassMode();
         avatarContainer.setClipChildren(false);
         avatarContainer.setOnClickListener(v -> openFolderSettings());
-        actionBar.addView(avatarContainer, 0, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.MATCH_PARENT, Gravity.TOP | Gravity.LEFT, 52, 0, 52, 0));
+        actionBar.addView(avatarContainer, 0, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.MATCH_PARENT, Gravity.TOP | Gravity.LEFT, 0, 0, HEADER_BUTTONS_WIDTH_DP, 0));
         actionBar.setChatAvatarContainer(avatarContainer);
+        actionBar.setAvatarContainerFillsWidth(true);
         avatarContainer.setActionBar(actionBar);
 
         final ActionBarMenu menu = actionBar.createMenu();
         menu.bringToFront();
         searchItem = menu.addItem(ITEM_SEARCH, R.drawable.outline_header_search, resourceProvider);
         searchItem.setContentDescription(LocaleController.getString(R.string.Search));
+        settingsItem = menu.addItem(ITEM_SETTINGS, R.drawable.msg_customize, resourceProvider);
+        settingsItem.setContentDescription(LocaleController.getString(R.string.Settings));
         doneItem = menu.addItem(ITEM_DONE, LocaleController.getString(R.string.Done).toUpperCase());
         doneItem.setVisibility(View.GONE);
 
         actionBar.setupGlass(glassFactory, BlurredBackgroundProviderImpl.topPanelChatActivity(resourceProvider));
-        actionBar.setMenuGlass(menuGlassFactory, menuGlassSource);
-        actionBar.setMenuRise(dp(8));
 
         AndroidUtilities.removeFromParent(actionBar);
         root.addView(actionBar, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
         updateFolderInfo();
         updateHeader();
-    }
-
-    private void createOptions(Context context) {
-        optionsLayout = new ActionBarPopupWindow.ActionBarPopupWindowLayout(context, resourceProvider);
-        addOption(R.drawable.msg_customize, R.string.FeedFilters, FeedFiltersActivity::ofFeed);
-        addOption(R.drawable.msg_add, R.string.FeedCreateFolder, () -> FilterCreateActivity.ofFeed(null, null));
-    }
-
-    private void addOption(int icon, int text, Utilities.Callback0Return<BaseFragment> screen) {
-        ActionBarMenuItem.addItem(optionsLayout, icon, LocaleController.getString(text), false, resourceProvider).setOnClickListener(v -> {
-            if (actionBar.isMenuOverlayOpened()) {
-                actionBar.closeMenuOverlay(true);
-                presentFragment(screen.run());
-            }
-        });
-    }
-
-    private void openOptions() {
-        if (tabsView.isEditing()) {
-            setTabsEditing(false);
-        }
-        root.stopPaging();
-        actionBar.openBackButtonMenu(getSimpleMenuOverlay(), optionsLayout);
     }
 
     private void openFolderSettings() {
@@ -394,6 +364,7 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
         final float itemsAlpha = 1f - MathUtils.clamp(done * 2f, 0f, 1f);
         final float doneAlpha = MathUtils.clamp(done * 2f - 1f, 0f, 1f);
         FragmentFloatingButton.setAnimatedVisibility(searchItem, getChat() != null ? itemsAlpha : 0f);
+        FragmentFloatingButton.setAnimatedVisibility(settingsItem, itemsAlpha);
         FragmentFloatingButton.setAnimatedVisibility(doneItem, doneAlpha);
 
         final float tabsAlpha = hasTabs() ? 1f - searchFactor : 0f;
@@ -471,9 +442,7 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
     private final @Nullable DownscaleScrollableNoiseSuppressor glassCapture;
     private final @Nullable GlassSourceRenderNode glassSource;
     private final @Nullable GlassSourceRenderNode frostedGlassSource;
-    private final @Nullable GlassSourceCrossfade menuGlassSource;
     private final BlurredBackgroundDrawableViewFactory glassFactory;
-    private final BlurredBackgroundDrawableViewFactory menuGlassFactory;
 
     private final ArrayList<RectF> glassPositions = new ArrayList<>();
     private final RectF headerGlassPosition = new RectF();
@@ -496,21 +465,15 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
             frostedGlassSource.setUnderSource(colorSource);
             frostedGlassSource.setScrollableNoiseSuppressor(glassCapture, DownscaleScrollableNoiseSuppressor.DRAW_FROSTED_GLASS);
 
-            menuGlassSource = new GlassSourceCrossfade(glassSource, frostedGlassSource);
             glassFactory = new BlurredBackgroundDrawableViewFactory(glassSource, frostedGlassSource, colorSource);
-            menuGlassFactory = new BlurredBackgroundDrawableViewFactory(menuGlassSource, frostedGlassSource, colorSource);
         } else {
             glassCapture = null;
             glassSource = null;
             frostedGlassSource = null;
-            menuGlassSource = null;
             glassFactory = new BlurredBackgroundDrawableViewFactory(colorSource);
-            menuGlassFactory = glassFactory;
         }
         glassFactory.setLiquidGlassEffectAllowed(true);
         glassFactory.setGlassEngine(glassEngine);
-        menuGlassFactory.setLiquidGlassEffectAllowed(true);
-        menuGlassFactory.setGlassEngine(glassEngine);
         glassEngine.setGlassInvalidationListener(this::invalidateGlass);
         glassPositions.add(headerGlassPosition);
         glassPositions.add(mainTabsGlassPosition);
@@ -703,7 +666,7 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
         tabsView.setIsEditing(editing);
         // a long name does not go under the wider button
         final ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) avatarContainer.getLayoutParams();
-        lp.rightMargin = dp(editing ? 130 : 52);
+        lp.rightMargin = dp(editing ? 130 : HEADER_BUTTONS_WIDTH_DP);
         avatarContainer.setLayoutParams(lp);
         doneVisible.setValue(editing, true);
     }
@@ -751,7 +714,7 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
                 }
             })
             .addIf(getFeed().getFolders().size() > 1, R.drawable.tabs_reorder, LocaleController.getString(R.string.FilterReorder), () -> setTabsEditing(true))
-            .add(R.drawable.msg_edit, LocaleController.getString(R.string.FilterEdit), () -> presentFragment(FilterCreateActivity.ofFeed(folder, null)))
+            .add(R.drawable.msg_edit, LocaleController.getString(R.string.FeedThemeEdit), () -> presentFragment(FilterCreateActivity.ofFeed(folder, null)))
             .addIf(getFeed().getFolderUnreadCount(folder.id) > 0, R.drawable.msg_markread, LocaleController.getString(R.string.MarkAllAsRead), () -> getFeed().markFolderAsRead(folder.id))
             .add(R.drawable.msg_delete, LocaleController.getString(R.string.FilterDeleteItem), true, () -> showDeleteAlert(folder))
             .setDimAlpha(0x60)
@@ -766,8 +729,8 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
             return;
         }
         final AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
-        builder.setTitle(LocaleController.getString(R.string.FilterDelete));
-        builder.setMessage(LocaleController.getString(R.string.FilterDeleteAlert));
+        builder.setTitle(LocaleController.getString(R.string.FeedThemeDelete));
+        builder.setMessage(LocaleController.getString(R.string.FeedThemeDeleteAlert));
         builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
         builder.setPositiveButton(LocaleController.getString(R.string.Delete), (dialog, which) -> getFeed().removeFolder(folder));
         final AlertDialog alertDialog = builder.create();
@@ -1154,6 +1117,9 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
         @Override
         public boolean onTouchEvent(MotionEvent ev) {
             if (!canSwipe(ev)) {
+                if (!startedTracking) {
+                    maybeStartTracking = false; // the rest of this touch is not a swipe, and the next one starts anew
+                }
                 return false;
             }
             final int width = getMeasuredWidth();
@@ -1365,7 +1331,7 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
         final FiltersSetupActivity.HintInnerCell hint = (FiltersSetupActivity.HintInnerCell) layout.getChildAt(0);
         final ButtonWithCounterView button = (ButtonWithCounterView) layout.getChildAt(1);
         hint.setText(LocaleController.getString(hasFolder ? R.string.FeedNoChannels : R.string.FeedNoFolders));
-        button.setText(LocaleController.getString(hasFolder ? R.string.FeedAddChannels : R.string.CreateNewFilter), false);
+        button.setText(LocaleController.getString(hasFolder ? R.string.FeedAddChannels : R.string.FeedCreateFolder), false);
         hint.setVisibility(loading ? View.GONE : View.VISIBLE);
         button.setVisibility(loading ? View.GONE : View.VISIBLE);
         layout.getChildAt(2).setVisibility(loading ? View.VISIBLE : View.GONE);
@@ -1397,6 +1363,20 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
         final boolean isFirstTab = tabsView.getTabsCount() < 2 || tabsView.getCurrentTabId() == tabsView.getFirstTabId();
         final boolean isLastTab = tabsView.getTabsCount() < 2 || tabsView.getCurrentTabId() == tabsView.getLastTabId();
         return forward ? isLastTab : isFirstTab;
+    }
+
+    /** The user has come from another section, not back from a channel or from the background. */
+    @Override
+    public void onParentTabAppear() {
+        if (fragmentView == null || tabsView == null || page == null) {
+            return;
+        }
+        getFeed().openMainFolder();
+        if (page.folderId != getFeed().getOpenedFolderId()) {
+            openFolder();
+            tabsView.stopAnimatingIndicator();
+            root.selectTab(page, 1f);
+        }
     }
 
     @Override

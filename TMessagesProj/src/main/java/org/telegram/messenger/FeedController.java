@@ -11,7 +11,9 @@ import androidx.collection.LongSparseArray;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.telegram.SQLite.SQLiteCursor;
 import org.telegram.tgnet.ConnectionsManager;
+import org.telegram.tgnet.NativeByteBuffer;
 import org.telegram.tgnet.SerializedData;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.Components.AvatarDrawable;
@@ -35,6 +37,14 @@ public class FeedController extends BaseController implements NotificationCenter
     private static final String KEY_FOLDERS = "folders";
     private static final String KEY_CHANNEL = "channel_";
     private static final String KEY_FILTERS = "filters";
+    private static final String KEY_PINS = "pins";
+    private static final String KEY_OPENED_FOLDER = "opened_folder";
+    private static final String KEY_MAIN_FOLDER = "main_folder";
+
+    /** Which folder the feed opens at: one of these or a folder's id. */
+    public static final int MAIN_LAST_OPENED = 0;
+    public static final int MAIN_LEFTMOST = -1;
+    public static final int MAIN_RIGHTMOST = -2;
 
     private static final FeedController[] Instance = new FeedController[UserConfig.MAX_ACCOUNT_COUNT];
 
@@ -135,6 +145,9 @@ public class FeedController extends BaseController implements NotificationCenter
     private final SparseArray<String> photos = new SparseArray<>();
     private final LongSparseArray<Integer> topMessageIds = new LongSparseArray<>();
     private int openedFolderId;
+    private int mainFolder;
+    /** Folder's id to its pinned posts, newest first. */
+    private final SparseArray<ArrayList<Pin>> pins = new SparseArray<>();
     private final HashSet<Long> requestedDialogs = new HashSet<>();
 
     private FeedController(int num) {
@@ -147,6 +160,8 @@ public class FeedController extends BaseController implements NotificationCenter
             getNotificationCenter().addObserver(this, NotificationCenter.messagesRead);
             getNotificationCenter().addObserver(this, NotificationCenter.messagesDidLoad);
             getNotificationCenter().addObserver(this, NotificationCenter.loadingMessagesFailed);
+            getNotificationCenter().addObserver(this, NotificationCenter.messagesDeleted);
+            getNotificationCenter().addObserver(this, NotificationCenter.replaceMessagesObjects);
             loadChats();
             reconcile();
             if (ForegroundDetector.getInstance() != null) {
@@ -248,6 +263,9 @@ public class FeedController extends BaseController implements NotificationCenter
                 }
             }
             filters.load(preferences.getString(KEY_FILTERS, null));
+            openedFolderId = preferences.getInt(KEY_OPENED_FOLDER, 0);
+            mainFolder = preferences.getInt(KEY_MAIN_FOLDER, MAIN_LAST_OPENED);
+            loadPins(preferences.getString(KEY_PINS, null));
         } catch (Exception e) {
             FileLog.e(e);
         }
@@ -305,6 +323,9 @@ public class FeedController extends BaseController implements NotificationCenter
             requestedDialogs.clear();
             filters.clear();
             openedFolderId = 0;
+            mainFolder = MAIN_LAST_OPENED;
+            pins.clear();
+            checkedPins.clear();
             getNotificationCenter().postNotificationName(NotificationCenter.feedFoldersUpdated);
         });
     }
@@ -345,6 +366,10 @@ public class FeedController extends BaseController implements NotificationCenter
         folders.remove(folder);
         positions.remove(folder.id);
         filters.removeFolder(folder.id);
+        pins.remove(folder.id); // saved in onFoldersChanged
+        if (mainFolder == folder.id) {
+            setMainFolder(MAIN_LAST_OPENED);
+        }
         deletePhoto(folder.id);
         onFoldersChanged();
     }
@@ -445,6 +470,7 @@ public class FeedController extends BaseController implements NotificationCenter
             }
         }
         saveFolders();
+        dropPinsOfRemovedChannels();
         checkFiltersAgain();
         getNotificationCenter().postNotificationName(NotificationCenter.feedFoldersUpdated);
         getNotificationCenter().postNotificationName(NotificationCenter.feedUnreadUpdated);
@@ -529,7 +555,35 @@ public class FeedController extends BaseController implements NotificationCenter
     }
 
     public void setOpenedFolderId(int id) {
-        openedFolderId = id;
+        if (openedFolderId != id) {
+            openedFolderId = id;
+            getPreferences().edit().putInt(KEY_OPENED_FOLDER, id).apply();
+        }
+    }
+
+    public int getMainFolder() {
+        return mainFolder;
+    }
+
+    public void setMainFolder(int value) {
+        if (mainFolder != value) {
+            mainFolder = value;
+            getPreferences().edit().putInt(KEY_MAIN_FOLDER, value).apply();
+        }
+    }
+
+    /** The user comes to the feed: it opens at the main folder. */
+    public void openMainFolder() {
+        if (folders.isEmpty()) {
+            return;
+        }
+        if (mainFolder == MAIN_LEFTMOST) {
+            setOpenedFolderId(folders.get(0).id);
+        } else if (mainFolder == MAIN_RIGHTMOST) {
+            setOpenedFolderId(folders.get(folders.size() - 1).id);
+        } else if (getFolder(mainFolder) != null) {
+            setOpenedFolderId(mainFolder);
+        }
     }
 
     @Nullable
@@ -737,7 +791,347 @@ public class FeedController extends BaseController implements NotificationCenter
 
     /** The folder's filters hide this post. */
     public boolean isPostFiltered(int folderId, MessageObject message) {
-        return filters.isHidden(folderId, message);
+        return filters.isHidden(folderId, message) && !isPinned(folderId, message);
+    }
+
+    // pinned posts: they are pinned in a folder of the feed, on this device only, and have nothing to do with the pinned
+    // messages of the channels
+
+    public static class Pin {
+        final long dialogId;
+        final int messageId;
+        final int date;
+        final long groupId;
+        /** Null until it is loaded. */
+        @Nullable
+        MessageObject message;
+
+        Pin(long dialogId, int messageId, int date, long groupId) {
+            this.dialogId = dialogId;
+            this.messageId = messageId;
+            this.date = date;
+            this.groupId = groupId;
+        }
+
+        boolean isOf(MessageObject message) {
+            return dialogId == message.getDialogId() && (messageId == message.getId() || groupId != 0 && groupId == message.getGroupId());
+        }
+    }
+
+    /** The order of the posts in the feed. */
+    public static int comparePosts(int dateA, long dialogIdA, int idA, int dateB, long dialogIdB, int idB) {
+        if (dateA != dateB) {
+            return Integer.compare(dateA, dateB);
+        }
+        return dialogIdA != dialogIdB ? Long.compare(dialogIdA, dialogIdB) : Integer.compare(idA, idB);
+    }
+
+    private void loadPins(@Nullable String json) throws Exception {
+        if (json == null) {
+            return;
+        }
+        final JSONArray array = new JSONArray(json);
+        for (int i = 0; i < array.length(); i++) {
+            final JSONObject object = array.getJSONObject(i);
+            final int folderId = object.getInt("folder");
+            if (getFolder(folderId) != null) {
+                addPin(folderId, new Pin(object.getLong("dialog"), object.getInt("id"), object.getInt("date"), object.optLong("group")));
+            }
+        }
+    }
+
+    private void savePins() {
+        try {
+            final JSONArray array = new JSONArray();
+            for (int i = 0; i < pins.size(); i++) {
+                for (Pin pin : pins.valueAt(i)) {
+                    final JSONObject object = new JSONObject();
+                    object.put("folder", pins.keyAt(i));
+                    object.put("dialog", pin.dialogId);
+                    object.put("id", pin.messageId);
+                    object.put("date", pin.date);
+                    object.put("group", pin.groupId);
+                    array.put(object);
+                }
+            }
+            getPreferences().edit().putString(KEY_PINS, array.toString()).apply();
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+    }
+
+    private void addPin(int folderId, Pin pin) {
+        ArrayList<Pin> list = pins.get(folderId);
+        if (list == null) {
+            pins.put(folderId, list = new ArrayList<>());
+        }
+        int index = 0;
+        while (index < list.size()) {
+            final Pin other = list.get(index);
+            final int order = comparePosts(pin.date, pin.dialogId, pin.messageId, other.date, other.dialogId, other.messageId);
+            if (order == 0) {
+                return;
+            } else if (order > 0) {
+                break;
+            }
+            index++;
+        }
+        list.add(index, pin);
+    }
+
+    private void onPinsChanged() {
+        savePins();
+        getNotificationCenter().postNotificationName(NotificationCenter.feedPinsUpdated);
+    }
+
+    @Nullable
+    private Pin findPin(int folderId, MessageObject message) {
+        final ArrayList<Pin> list = pins.get(folderId);
+        for (int i = 0; list != null && i < list.size(); i++) {
+            if (list.get(i).isOf(message)) {
+                return list.get(i);
+            }
+        }
+        return null;
+    }
+
+    public boolean isPinned(int folderId, MessageObject message) {
+        return findPin(folderId, message) != null;
+    }
+
+    /** @param message the post, or the first one of an album */
+    public void pin(int folderId, MessageObject message) {
+        if (getFolder(folderId) == null || isPinned(folderId, message)) {
+            return;
+        }
+        final Pin pin = new Pin(message.getDialogId(), message.getId(), message.messageOwner.date, message.getGroupId());
+        pin.message = message;
+        checkedPins.add(pin.dialogId + "_" + pin.messageId); // it has just come
+        addPin(folderId, pin);
+        onPinsChanged();
+    }
+
+    /** @return what was unpinned, to pin it back by {@link #restorePins} */
+    public ArrayList<Pin> unpin(int folderId, MessageObject message) {
+        final ArrayList<Pin> removed = new ArrayList<>();
+        final Pin pin = findPin(folderId, message);
+        if (pin != null) {
+            removed.add(pin);
+            pins.get(folderId).remove(pin);
+            onPinsChanged();
+        }
+        return removed;
+    }
+
+    public ArrayList<Pin> unpinAll(int folderId) {
+        final ArrayList<Pin> removed = new ArrayList<>();
+        final ArrayList<Pin> list = pins.get(folderId);
+        if (list != null) {
+            removed.addAll(list);
+            pins.remove(folderId);
+            onPinsChanged();
+        }
+        return removed;
+    }
+
+    public void restorePins(int folderId, ArrayList<Pin> removed) {
+        final MessagesController.DialogFilter folder = getFolder(folderId);
+        if (folder == null) {
+            return;
+        }
+        for (int i = 0; i < removed.size(); i++) {
+            if (folder.alwaysShow.contains(removed.get(i).dialogId)) {
+                addPin(folderId, removed.get(i));
+            }
+        }
+        onPinsChanged();
+    }
+
+    /** The pinned posts of the folder that are loaded, newest first. The others follow with {@link NotificationCenter#feedPinsUpdated}. */
+    public ArrayList<MessageObject> getPinnedPosts(int folderId) {
+        final ArrayList<MessageObject> result = new ArrayList<>();
+        final ArrayList<Pin> list = pins.get(folderId);
+        if (list == null || list.isEmpty()) {
+            return result;
+        }
+        final ArrayList<Long> dialogIds = getChannels(folderId);
+        for (int i = 0; i < list.size(); i++) {
+            final Pin pin = list.get(i);
+            if (!dialogIds.contains(pin.dialogId)) {
+                continue;
+            }
+            if (pin.message != null) {
+                result.add(pin.message);
+            }
+            if (checkedPins.add(pin.dialogId + "_" + pin.messageId)) {
+                pinsToCheck.add(pin);
+            }
+        }
+        if (!pinsToCheck.isEmpty()) {
+            checkPins(new ArrayList<>(pinsToCheck));
+            pinsToCheck.clear();
+        }
+        return result;
+    }
+
+    private void dropPinsOfRemovedChannels() {
+        boolean changed = false;
+        for (int i = pins.size() - 1; i >= 0; i--) {
+            final MessagesController.DialogFilter folder = getFolder(pins.keyAt(i));
+            if (folder == null) {
+                pins.removeAt(i);
+                changed = true;
+                continue;
+            }
+            final ArrayList<Pin> list = pins.valueAt(i);
+            for (int a = list.size() - 1; a >= 0; a--) {
+                if (!folder.alwaysShow.contains(list.get(a).dialogId)) {
+                    list.remove(a);
+                    changed = true;
+                }
+            }
+        }
+        savePins();
+        if (changed) {
+            getNotificationCenter().postNotificationName(NotificationCenter.feedPinsUpdated);
+        }
+    }
+
+    private boolean removePins(long dialogId, ArrayList<Integer> messageIds) {
+        boolean changed = false;
+        for (int i = 0; i < pins.size(); i++) {
+            final ArrayList<Pin> list = pins.valueAt(i);
+            for (int a = list.size() - 1; a >= 0; a--) {
+                if (list.get(a).dialogId == dialogId && messageIds.contains(list.get(a).messageId)) {
+                    list.remove(a);
+                    changed = true;
+                }
+            }
+        }
+        return changed;
+    }
+
+    private boolean setPinnedMessage(MessageObject message) {
+        boolean changed = false;
+        for (int i = 0; i < pins.size(); i++) {
+            for (Pin pin : pins.valueAt(i)) {
+                if (pin.dialogId == message.getDialogId() && pin.messageId == message.getId()) {
+                    pin.message = message;
+                    changed = true;
+                }
+            }
+        }
+        return changed;
+    }
+
+    // Only the ids are stored. The posts are taken from the device at once, and then, once in a launch, from the server:
+    // the device may lack them, or not know that a post was changed or deleted.
+
+    private final HashSet<String> checkedPins = new HashSet<>();
+    private final ArrayList<Pin> pinsToCheck = new ArrayList<>();
+
+    private void checkPins(ArrayList<Pin> list) {
+        final LongSparseArray<ArrayList<Integer>> ids = new LongSparseArray<>();
+        for (int i = 0; i < list.size(); i++) {
+            ArrayList<Integer> channelIds = ids.get(list.get(i).dialogId);
+            if (channelIds == null) {
+                ids.put(list.get(i).dialogId, channelIds = new ArrayList<>());
+            }
+            channelIds.add(list.get(i).messageId);
+        }
+        getMessagesStorage().getStorageQueue().postRunnable(() -> {
+            final ArrayList<TLRPC.Message> messages = new ArrayList<>();
+            final ArrayList<TLRPC.User> users = new ArrayList<>();
+            final ArrayList<TLRPC.Chat> chats = new ArrayList<>();
+            final ArrayList<Long> usersToLoad = new ArrayList<>();
+            final ArrayList<Long> chatsToLoad = new ArrayList<>();
+            SQLiteCursor cursor = null;
+            try {
+                for (int i = 0; i < ids.size(); i++) {
+                    cursor = getMessagesStorage().getDatabase().queryFinalized("SELECT data, mid, date FROM messages_v2 WHERE uid = " + ids.keyAt(i) + " AND mid IN (" + TextUtils.join(",", ids.valueAt(i)) + ")");
+                    while (cursor.next()) {
+                        final NativeByteBuffer data = cursor.byteBufferValue(0);
+                        if (data != null) {
+                            final TLRPC.Message message = TLRPC.Message.TLdeserialize(data, data.readInt32(false), false);
+                            if (message != null) {
+                                message.readAttachPath(data, getUserConfig().clientUserId);
+                                message.id = cursor.intValue(1);
+                                message.date = cursor.intValue(2);
+                                message.dialog_id = ids.keyAt(i);
+                                MessagesStorage.addUsersAndChatsFromMessage(message, usersToLoad, chatsToLoad, null);
+                                messages.add(message);
+                            }
+                            data.reuse();
+                        }
+                    }
+                    cursor.dispose();
+                    cursor = null;
+                }
+                if (!usersToLoad.isEmpty()) {
+                    getMessagesStorage().getUsersInternal(usersToLoad, users);
+                }
+                if (!chatsToLoad.isEmpty()) {
+                    getMessagesStorage().getChatsInternal(TextUtils.join(",", chatsToLoad), chats);
+                }
+            } catch (Exception e) {
+                FileLog.e(e);
+            } finally {
+                if (cursor != null) {
+                    cursor.dispose();
+                }
+            }
+            AndroidUtilities.runOnUIThread(() -> {
+                getMessagesController().putUsers(users, true);
+                getMessagesController().putChats(chats, true);
+                onPinsLoaded(messages);
+                for (int i = 0; i < ids.size(); i++) {
+                    requestPins(ids.keyAt(i), ids.valueAt(i));
+                }
+            });
+        });
+    }
+
+    private void onPinsLoaded(ArrayList<TLRPC.Message> messages) {
+        boolean changed = false;
+        for (int i = 0; i < messages.size(); i++) {
+            changed |= setPinnedMessage(new MessageObject(currentAccount, messages.get(i), false, true));
+        }
+        if (changed) {
+            getNotificationCenter().postNotificationName(NotificationCenter.feedPinsUpdated);
+        }
+    }
+
+    private void requestPins(long dialogId, ArrayList<Integer> messageIds) {
+        final TLRPC.TL_channels_getMessages req = new TLRPC.TL_channels_getMessages();
+        req.channel = getMessagesController().getInputChannel(-dialogId);
+        req.id = messageIds;
+        getConnectionsManager().sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
+            if (!(response instanceof TLRPC.messages_Messages)) {
+                for (int i = 0; i < messageIds.size(); i++) {
+                    checkedPins.remove(dialogId + "_" + messageIds.get(i)); // the next opening of the folder tries again
+                }
+                return;
+            }
+            final TLRPC.messages_Messages result = (TLRPC.messages_Messages) response;
+            getMessagesStorage().putUsersAndChats(result.users, result.chats, true, true);
+            getMessagesController().putUsers(result.users, false);
+            getMessagesController().putChats(result.chats, false);
+            final ArrayList<TLRPC.Message> messages = new ArrayList<>();
+            final ArrayList<Integer> deleted = new ArrayList<>();
+            for (int i = 0; i < result.messages.size(); i++) {
+                final TLRPC.Message message = result.messages.get(i);
+                if (message instanceof TLRPC.TL_messageEmpty) {
+                    deleted.add(message.id);
+                } else {
+                    message.dialog_id = dialogId;
+                    messages.add(message);
+                }
+            }
+            if (removePins(dialogId, deleted)) {
+                onPinsChanged();
+            }
+            onPinsLoaded(messages);
+        }));
     }
 
     void saveFilters() {
@@ -887,6 +1281,23 @@ public class FeedController extends BaseController implements NotificationCenter
     @Override
     public void didReceivedNotification(int id, int account, Object... args) {
         if (channels.isEmpty()) {
+            return;
+        }
+        if (id == NotificationCenter.messagesDeleted) {
+            if (pins.size() > 0 && !(Boolean) args[2] && removePins(-(Long) args[1], (ArrayList<Integer>) args[0])) {
+                onPinsChanged();
+            }
+            return;
+        }
+        if (id == NotificationCenter.replaceMessagesObjects) {
+            boolean changed = false;
+            final ArrayList<MessageObject> messages = (ArrayList<MessageObject>) args[1];
+            for (int i = 0; pins.size() > 0 && i < messages.size(); i++) {
+                changed |= setPinnedMessage(messages.get(i));
+            }
+            if (changed) {
+                getNotificationCenter().postNotificationName(NotificationCenter.feedPinsUpdated);
+            }
             return;
         }
         if (id == NotificationCenter.messagesDidLoad) {

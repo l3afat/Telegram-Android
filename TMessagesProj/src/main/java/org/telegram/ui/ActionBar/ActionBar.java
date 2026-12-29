@@ -209,6 +209,7 @@ public class ActionBar extends FrameLayout implements FactorAnimator.Target, The
     private boolean glassModeIsForum;
 
     private ChatAvatarContainer chatAvatarContainer;
+    private boolean avatarContainerFillsWidth;
     public boolean doNotDrawCenterGlass;
 
     public void setGlassOnlyBack() {
@@ -217,6 +218,12 @@ public class ActionBar extends FrameLayout implements FactorAnimator.Target, The
 
     public void setChatAvatarContainer(ChatAvatarContainer chatAvatarContainer) {
         this.chatAvatarContainer = chatAvatarContainer;
+    }
+
+    /** The glass of the avatar and the name takes all the place that the buttons leave, not only what the name needs. */
+    public void setAvatarContainerFillsWidth(boolean fills) {
+        avatarContainerFillsWidth = fills;
+        invalidate();
     }
 
     public void setupGlass(BlurredBackgroundDrawableViewFactory factory, BlurredBackgroundColorProvider colorProvider) {
@@ -334,13 +341,6 @@ public class ActionBar extends FrameLayout implements FactorAnimator.Target, The
     @Override
     public boolean getMenuItemGlassRect(ActionBarMenuItem item, RectF out) {
         final int p = dp(6);
-        if (item == null) { // the menu of the back button, see openBackButtonMenu
-            if (glassDrawableBack != null) {
-                out.set(glassDrawableBack.getBounds());
-                out.inset(p, p);
-            }
-            return true;
-        }
         if (item.getParent() == menu && glassDrawableMenu != null && !doNotDrawGlassMenu && !glassOnlyBack
                 && searchFactor == 0 && getActionModeFactor() == 0 && !glassDrawableMenu.getBounds().isEmpty()) {
             out.set(glassDrawableMenu.getBounds());
@@ -358,23 +358,7 @@ public class ActionBar extends FrameLayout implements FactorAnimator.Target, The
 
     @Override
     public View getMenuView() {
-        return isBackButtonInOverlay() ? backButtonImageView : menu;
-    }
-
-    @Override
-    public boolean isMenuCentered(ActionBarMenuItem item) {
-        return item == null;
-    }
-
-    /** For a screen without a way back: the button at the left opens a menu, which grows out of its glass. */
-    public void openBackButtonMenu(SimpleActionBarMenuOverlay overlay, ActionBarPopupWindow.ActionBarPopupWindowLayout content) {
-        if (glassDrawableBack != null && overlay != null) {
-            overlay.open((MenuOverlayHost) this, content);
-        }
-    }
-
-    private boolean isBackButtonInOverlay() {
-        return openMenuOverlay != null && openMenuItem == null;
+        return menu;
     }
 
     @Override
@@ -552,9 +536,6 @@ public class ActionBar extends FrameLayout implements FactorAnimator.Target, The
             return true;
         }
         if (child == menu && openMenuItem != null && isMenuPillInOverlay()) {
-            return true;
-        }
-        if (child == backButtonImageView && isBackButtonInOverlay()) {
             return true;
         }
 
@@ -2539,14 +2520,14 @@ public class ActionBar extends FrameLayout implements FactorAnimator.Target, The
                 }
             } else {
                 final int menuWidthWithPadding = menuWidth + ((hasForcedMenuWidth || hasForcedMenuMinWidth) ? (menuWidth > 0 ? p : 0) : (int) (p * animatorHasMenuItems.getFloatValue()));
-                final int rightOffset = lerp(menuWidthWithPadding, Math.max(menuWidthWithPadding, p + s), chatAvatarContainer == null ? 0f : 1f - animatorAvatarContainerHasAvatar.getFloatValue());
+                final int rightOffset = lerp(menuWidthWithPadding, Math.max(menuWidthWithPadding, p + s), chatAvatarContainer == null || avatarContainerFillsWidth ? 0f : 1f - animatorAvatarContainerHasAvatar.getFloatValue());
 
-                final int leftDefault = lerp(hasBackButton ? s + p : 0, s + p, chatAvatarContainer == null? 0f : 1f - animatorAvatarContainerHasAvatar.getFloatValue());
+                final int leftDefault = lerp(hasBackButton ? s + p : 0, s + p, chatAvatarContainer == null || avatarContainerFillsWidth ? 0f : 1f - animatorAvatarContainerHasAvatar.getFloatValue());
                 final int rightDefault = getWidth() - rightOffset;
                 final int widthDefault = rightDefault - leftDefault;
                 final int left, right;
                 if (chatAvatarContainer != null) {
-                    final int width = lerp(Math.min(widthDefault, (int) animatorAvatarContainerWidth.getFactor() + p * 2), widthDefault, Math.max(searchFactor, actionModeFactor));
+                    final int width = lerp(Math.min(widthDefault, (int) animatorAvatarContainerWidth.getFactor() + p * 2), widthDefault, avatarContainerFillsWidth ? 1f : Math.max(searchFactor, actionModeFactor));
                     left = (rightDefault + leftDefault - width) / 2;
                     right = left + width;
 
@@ -2569,9 +2550,7 @@ public class ActionBar extends FrameLayout implements FactorAnimator.Target, The
         }
         if (glassDrawableBack != null && hasBackButton) {
             glassDrawableBack.setBounds(0, t, s + p * 2, b);
-            if (!isBackButtonInOverlay()) {
-                glassDrawableBack.draw(canvas);
-            }
+            glassDrawableBack.draw(canvas);
         }
         if (glassDrawableMenu != null && menuWidth > 0 && !glassOnlyBack && !doNotDrawGlassMenu && !isMenuPillInOverlay()) {
             glassDrawableMenu.setBounds(getWidth() - Math.max(s, menuWidth) - p * 2, t, getWidth(), b);

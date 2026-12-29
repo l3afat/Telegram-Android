@@ -527,7 +527,7 @@ public class FilterCreateActivity extends BaseFragment {
             items.add(ItemInner.asShadow(null));
         }
         if (!creatingNew) {
-            items.add(ItemInner.asButton(0, LocaleController.getString(R.string.FilterDelete), true).whenClicked(this::deleteFolder));
+            items.add(ItemInner.asButton(0, LocaleController.getString(isFeed ? R.string.FeedThemeDelete : R.string.FilterDelete), true).whenClicked(this::deleteFolder));
             items.add(ItemInner.asShadow(null));
         }
 
@@ -552,7 +552,7 @@ public class FilterCreateActivity extends BaseFragment {
         setHasOwnBackground(true);
         simpleActionBar.setBackButtonImage(R.drawable.ic_ab_back);
         if (creatingNew) {
-            simpleActionBar.setTitle(LocaleController.getString(R.string.FilterNew));
+            simpleActionBar.setTitle(LocaleController.getString(isFeed ? R.string.FeedThemeNew : R.string.FilterNew));
         } else if (isFeed) {
             simpleActionBar.setTitle(LocaleController.getString(R.string.FeedFolderEdit));
         } else {
@@ -958,8 +958,8 @@ public class FilterCreateActivity extends BaseFragment {
             });
         } else {
             AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
-            builder.setTitle(LocaleController.getString(R.string.FilterDelete));
-            builder.setMessage(LocaleController.getString(R.string.FilterDeleteAlert));
+            builder.setTitle(LocaleController.getString(isFeed ? R.string.FeedThemeDelete : R.string.FilterDelete));
+            builder.setMessage(LocaleController.getString(isFeed ? R.string.FeedThemeDeleteAlert : R.string.FilterDeleteAlert));
             builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
             builder.setPositiveButton(LocaleController.getString(R.string.Delete), (dialog, which) -> {
                 if (isFeed) {
@@ -1157,12 +1157,12 @@ public class FilterCreateActivity extends BaseFragment {
             if (invoked) {
                 final AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
                 if (creatingNew) {
-                    builder.setTitle(LocaleController.getString(R.string.FilterDiscardNewTitle));
-                    builder.setMessage(LocaleController.getString(R.string.FilterDiscardNewAlert));
+                    builder.setTitle(LocaleController.getString(isFeed ? R.string.FeedThemeDiscardNew : R.string.FilterDiscardNewTitle));
+                    builder.setMessage(LocaleController.getString(isFeed ? R.string.FeedThemeDiscardNewAlert : R.string.FilterDiscardNewAlert));
                     builder.setPositiveButton(LocaleController.getString(R.string.FilterDiscardNewSave), (dialogInterface, i) -> processDone());
                 } else {
                     builder.setTitle(LocaleController.getString(R.string.FilterDiscardTitle));
-                    builder.setMessage(LocaleController.getString(R.string.FilterDiscardAlert));
+                    builder.setMessage(LocaleController.getString(isFeed ? R.string.FeedThemeDiscardAlert : R.string.FilterDiscardAlert));
                     builder.setPositiveButton(LocaleController.getString(R.string.ApplyTheme), (dialogInterface, i) -> processDone());
                 }
                 builder.setNegativeButton(LocaleController.getString(R.string.PassportDiscard), (dialog, which) -> finishFragment());
@@ -1669,7 +1669,7 @@ public class FilterCreateActivity extends BaseFragment {
                     break;
                 }
                 case VIEW_TYPE_EDIT: {
-                    EditEmojiTextCell cell = nameEditTextCell = new EditEmojiTextCell(mContext, (SizeNotifierFrameLayout) fragmentView, LocaleController.getString(R.string.FilterNameHint), false, MAX_NAME_LENGTH, isFeed ? EditTextEmoji.STYLE_FRAGMENT : EditTextEmoji.STYLE_GIFT, resourceProvider) {
+                    EditEmojiTextCell cell = nameEditTextCell = new EditEmojiTextCell(mContext, (SizeNotifierFrameLayout) fragmentView, LocaleController.getString(isFeed ? R.string.FeedThemeName : R.string.FilterNameHint), false, MAX_NAME_LENGTH, isFeed ? EditTextEmoji.STYLE_FRAGMENT : EditTextEmoji.STYLE_GIFT, resourceProvider) {
                         @Override
                         public int emojiCacheType() {
                             return AnimatedEmojiDrawable.CACHE_TYPE_TOGGLEABLE_EDIT;
@@ -1703,7 +1703,7 @@ public class FilterCreateActivity extends BaseFragment {
                                 if (isFeed) {
                                     updateFeedAvatar();
                                 } else if (creatingNew && TextUtils.isEmpty(newFilterName)) {
-                                    simpleActionBar.setTitle(LocaleController.getString(R.string.FilterNew));
+                                    simpleActionBar.setTitle(LocaleController.getString(isFeed ? R.string.FeedThemeNew : R.string.FilterNew));
                                 } else {
                                     simpleActionBar.setTitle(AnimatedEmojiSpan.cloneSpans(newFilterName, -1, simpleActionBar.getTitleFontMetricsInt()));
                                 }

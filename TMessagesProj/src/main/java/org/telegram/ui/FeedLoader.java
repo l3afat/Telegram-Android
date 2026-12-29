@@ -190,13 +190,7 @@ public class FeedLoader implements NotificationCenter.NotificationCenterDelegate
     }
 
     private static int compare(MessageObject a, MessageObject b) {
-        if (a.messageOwner.date != b.messageOwner.date) {
-            return Integer.compare(a.messageOwner.date, b.messageOwner.date);
-        }
-        if (a.getDialogId() != b.getDialogId()) {
-            return Long.compare(a.getDialogId(), b.getDialogId());
-        }
-        return Integer.compare(a.getId(), b.getId());
+        return FeedController.comparePosts(a.messageOwner.date, a.getDialogId(), a.getId(), b.messageOwner.date, b.getDialogId(), b.getId());
     }
 
     // requests of the screen
