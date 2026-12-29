@@ -56,6 +56,7 @@ import org.telegram.messenger.ChatObject;
 import org.telegram.messenger.DialogObject;
 import org.telegram.messenger.Emoji;
 import org.telegram.messenger.FeedController;
+import org.telegram.messenger.FeedFilters;
 import org.telegram.messenger.FileLoader;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.ImageLocation;
@@ -432,6 +433,11 @@ public class FilterCreateActivity extends BaseFragment {
             items.add(ItemInner.asButton(R.drawable.msg_addphoto, LocaleController.getString(R.string.FeedFolderPhoto), false).whenClicked(v -> openPhotoMenu()));
         }
         items.add(ItemInner.asShadow(null));
+        if (isFeed && !creatingNew) {
+            final FeedFilters feedFilters = FeedController.getInstance(currentAccount).getFilters();
+            items.add(ItemInner.asFeedFilters(feedFilters.hasOwnRules(filter.id) ? FeedFiltersActivity.getSummary(feedFilters, filter.id) : LocaleController.getString(R.string.FeedFiltersUseCommon)).whenClicked(v -> presentFragment(FeedFiltersActivity.ofFolder(filter.id))));
+            items.add(ItemInner.asShadow(null));
+        }
         items.add(ItemInner.asHeader(LocaleController.getString(isFeed ? R.string.FeedFolderChannels : R.string.FilterInclude)));
         items.add(ItemInner.asButton(R.drawable.msg2_chats_add, LocaleController.getString(isFeed ? R.string.FeedAddChannels : R.string.FilterAddChats), false).whenClicked(v -> selectChatsFor(true)));
 
@@ -522,12 +528,8 @@ public class FilterCreateActivity extends BaseFragment {
             ));
         }
 
-        if (isFeed && !creatingNew) {
-            items.add(ItemInner.asButton(R.drawable.msg_customize, LocaleController.getString(R.string.FeedFilters), false).whenClicked(v -> presentFragment(FeedFiltersActivity.ofFolder(filter.id))));
-            items.add(ItemInner.asShadow(null));
-        }
-        if (!creatingNew) {
-            items.add(ItemInner.asButton(0, LocaleController.getString(isFeed ? R.string.FeedThemeDelete : R.string.FilterDelete), true).whenClicked(this::deleteFolder));
+        if (!creatingNew && !isFeed) {
+            items.add(ItemInner.asButton(0, LocaleController.getString(R.string.FilterDelete), true).whenClicked(this::deleteFolder));
             items.add(ItemInner.asShadow(null));
         }
 
@@ -583,7 +585,8 @@ public class FilterCreateActivity extends BaseFragment {
                 }
             }
         });
-        doneItem = simpleActionBar.createDoneButton(done_button, LocaleController.getString(creatingNew ? R.string.Create : R.string.Save));
+        doneItem = simpleActionBar.createDoneButton(done_button, LocaleController.getString(creatingNew ? R.string.Create : R.string.Save),
+            isFeed ? SimpleActionBarDoneButton.Style.GLASS : null, isFeed ? SimpleActionBarDoneButton.Shape.TEXT : null);
 
         fragmentView = new SizeNotifierFrameLayout(context) {
             @Override
@@ -958,15 +961,10 @@ public class FilterCreateActivity extends BaseFragment {
             });
         } else {
             AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
-            builder.setTitle(LocaleController.getString(isFeed ? R.string.FeedThemeDelete : R.string.FilterDelete));
-            builder.setMessage(LocaleController.getString(isFeed ? R.string.FeedThemeDeleteAlert : R.string.FilterDeleteAlert));
+            builder.setTitle(LocaleController.getString(R.string.FilterDelete));
+            builder.setMessage(LocaleController.getString(R.string.FilterDeleteAlert));
             builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
             builder.setPositiveButton(LocaleController.getString(R.string.Delete), (dialog, which) -> {
-                if (isFeed) {
-                    FeedController.getInstance(currentAccount).removeFolder(filter);
-                    finishFragment();
-                    return;
-                }
                 AlertDialog progressDialog = null;
                 if (getParentActivity() != null) {
                     progressDialog = new AlertDialog(getParentActivity(), AlertDialog.ALERT_TYPE_SPINNER);
@@ -1490,6 +1488,7 @@ public class FilterCreateActivity extends BaseFragment {
     private static final int VIEW_TYPE_HEADER_COLOR_PREVIEW = 9;
     private static final int VIEW_TYPE_COLOR = 10;
     private static final int VIEW_TYPE_HEADER_ANIMATED = 11;
+    private static final int VIEW_TYPE_FEED_FILTERS = 12;
 
     private static class ItemInner extends AdapterWithDiffUtils.Item {
 
@@ -1574,6 +1573,12 @@ public class FilterCreateActivity extends BaseFragment {
             return item;
         }
 
+        public static ItemInner asFeedFilters(CharSequence summary) {
+            ItemInner item = new ItemInner(VIEW_TYPE_FEED_FILTERS, false);
+            item.subtext = summary;
+            return item;
+        }
+
         public static ItemInner asCreateLink() {
             return new ItemInner(VIEW_TYPE_CREATE_LINK, false);
         }
@@ -1595,7 +1600,7 @@ public class FilterCreateActivity extends BaseFragment {
             if (this.viewType != other.viewType) {
                 return false;
             }
-            if (viewType == VIEW_TYPE_HEADER_ANIMATED) {
+            if (viewType == VIEW_TYPE_HEADER_ANIMATED || viewType == VIEW_TYPE_FEED_FILTERS) {
                 return TextUtils.equals(text, other.text) && TextUtils.equals(subtext, other.subtext);
             }
             if (viewType == VIEW_TYPE_HEADER || viewType == VIEW_TYPE_CHAT || viewType == VIEW_TYPE_SHADOW || viewType == VIEW_TYPE_BUTTON) {
@@ -1725,6 +1730,9 @@ public class FilterCreateActivity extends BaseFragment {
                     break;
                 case VIEW_TYPE_BUTTON:
                     view = new ButtonCell(mContext);
+                    break;
+                case VIEW_TYPE_FEED_FILTERS:
+                    view = new FeedSettingsActivity.FiltersCell(mContext, resourceProvider);
                     break;
                 case VIEW_TYPE_HINT:
                     view = new HintInnerCell(mContext);
@@ -1860,6 +1868,10 @@ public class FilterCreateActivity extends BaseFragment {
                     ButtonCell buttonCell = (ButtonCell) holder.itemView;
                     buttonCell.setRed(item.isRed);
                     buttonCell.set(item.iconResId, item.text, divider);
+                    break;
+                }
+                case VIEW_TYPE_FEED_FILTERS: {
+                    ((FeedSettingsActivity.FiltersCell) holder.itemView).set(item.subtext);
                     break;
                 }
                 case VIEW_TYPE_SHADOW_TEXT: {

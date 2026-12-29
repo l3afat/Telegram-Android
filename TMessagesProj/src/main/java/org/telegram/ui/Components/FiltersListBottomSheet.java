@@ -31,13 +31,15 @@ import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.NotificationCenter;
+import org.telegram.messenger.FeedController;
+import org.telegram.messenger.Utilities;
 import org.telegram.messenger.R;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.BottomSheet;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.ActionBar.ThemeBind;
-import org.telegram.ui.DialogsActivity;
+import org.telegram.ui.FilterCreateActivity;
 
 import java.util.ArrayList;
 
@@ -86,15 +88,54 @@ public class FiltersListBottomSheet extends BottomSheet implements NotificationC
     }
 
     private final ArrayList<Long> selectedDialogs;
-    private final DialogsActivity fragment;
+    private final BaseFragment fragment;
     private final boolean isFeed;
 
-    public FiltersListBottomSheet(DialogsActivity baseFragment, ArrayList<Long> selectedDialogs) {
+    public FiltersListBottomSheet(BaseFragment baseFragment, ArrayList<Long> selectedDialogs) {
         this(baseFragment, selectedDialogs, null);
     }
 
+    /** Choosing a theme of the feed for the channels. */
+    public static void showForFeed(BaseFragment fragment, ArrayList<Long> dialogIds, Utilities.Callback0Return<UndoView> undoViewProvider, Runnable onDone) {
+        if (fragment.getParentActivity() == null) {
+            return;
+        }
+        final FeedController feed = FeedController.getInstance(fragment.getCurrentAccount());
+        final Runnable done = () -> {
+            if (onDone != null) {
+                onDone.run();
+            }
+        };
+        if (feed.getOwnFolders().isEmpty()) {
+            fragment.presentFragment(FilterCreateActivity.ofFeed(null, dialogIds));
+            done.run();
+            return;
+        }
+        final FiltersListBottomSheet sheet = new FiltersListBottomSheet(fragment, dialogIds, feed.getOwnFolders());
+        sheet.setDelegate((filter, checked) -> {
+            if (filter == null) {
+                fragment.presentFragment(FilterCreateActivity.ofFeed(null, dialogIds));
+            } else {
+                final int count;
+                if (checked) {
+                    count = dialogIds.size();
+                    feed.removeFromFolder(filter, dialogIds);
+                } else {
+                    count = getDialogsCount(fragment, filter, dialogIds, true, false).size();
+                    feed.addToFolder(filter, dialogIds);
+                }
+                final UndoView undoView = undoViewProvider.run();
+                if (undoView != null) {
+                    undoView.showWithAction(dialogIds.size() == 1 ? dialogIds.get(0) : 0, checked ? UndoView.ACTION_REMOVED_FROM_FOLDER : UndoView.ACTION_ADDED_TO_FOLDER, count, filter, null, null);
+                }
+            }
+            done.run();
+        });
+        fragment.showDialog(sheet);
+    }
+
     /** @param feedFolders the folders of the feed, null for the folders of chats */
-    public FiltersListBottomSheet(DialogsActivity baseFragment, ArrayList<Long> selectedDialogs, ArrayList<MessagesController.DialogFilter> feedFolders) {
+    public FiltersListBottomSheet(BaseFragment baseFragment, ArrayList<Long> selectedDialogs, ArrayList<MessagesController.DialogFilter> feedFolders) {
         super(baseFragment.getParentActivity(), false);
         fixNavigationBar();
         this.selectedDialogs = selectedDialogs;

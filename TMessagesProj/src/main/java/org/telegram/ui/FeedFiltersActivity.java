@@ -187,6 +187,41 @@ public class FeedFiltersActivity extends UniversalFragment {
         }
     }
 
+    /** What the filters do, in one line. */
+    public static CharSequence getSummary(FeedFilters filters, int folderId) {
+        final ArrayList<String> parts = new ArrayList<>();
+        final HashSet<Long> exceptions = new HashSet<>();
+        final int[] order = {FeedFilters.REPOSTS, FeedFilters.LINKS, FeedFilters.MEDIA, FeedFilters.BUTTONS, FeedFilters.WORDS};
+        for (int type : order) {
+            final FeedFilters.Rule rule = filters.getRule(folderId, type);
+            if (!rule.enabled) {
+                continue;
+            }
+            exceptions.addAll(rule.exceptions);
+            if (type == FeedFilters.REPOSTS) {
+                parts.add(getString(R.string.FeedFiltersNoReposts));
+            } else if (type == FeedFilters.LINKS) {
+                final int count = rule.maxLinks;
+                parts.add(count == 0 ? getString(R.string.FeedFiltersNoLinks) :
+                        formatString(count % 10 == 1 && count % 100 != 11 ? R.string.FeedFiltersOneLink : R.string.FeedFiltersManyLinks, count));
+            } else if (type == FeedFilters.MEDIA) {
+                parts.add(formatString(R.string.FeedFiltersMedia, getMediaCount(rule)));
+            } else if (type == FeedFilters.BUTTONS) {
+                parts.add(getString(R.string.FeedFiltersNoButtons));
+            } else {
+                parts.add(formatString(R.string.FeedFilterWordsValue, rule.list.size()));
+            }
+        }
+        if (parts.isEmpty()) {
+            return getString(R.string.FeedFiltersOff);
+        }
+        if (!exceptions.isEmpty()) {
+            parts.add(formatPluralString("Exception", exceptions.size()));
+        }
+        final String summary = TextUtils.join(", ", parts);
+        return summary.substring(0, 1).toUpperCase() + summary.substring(1);
+    }
+
     // rows
 
     @Override

@@ -10451,33 +10451,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         if (getParentActivity() == null) {
             return;
         }
-        final FeedController feed = FeedController.getInstance(currentAccount);
-        if (feed.getOwnFolders().isEmpty()) {
-            presentFragment(FilterCreateActivity.ofFeed(null, dialogIds));
-            hideActionMode(true);
-            return;
-        }
-        final FiltersListBottomSheet sheet = new FiltersListBottomSheet(this, dialogIds, feed.getOwnFolders());
-        sheet.setDelegate((filter, checked) -> {
-            if (filter == null) {
-                presentFragment(FilterCreateActivity.ofFeed(null, dialogIds));
-            } else {
-                final int count;
-                if (checked) {
-                    count = dialogIds.size();
-                    feed.removeFromFolder(filter, dialogIds);
-                } else {
-                    count = FiltersListBottomSheet.getDialogsCount(this, filter, dialogIds, true, false).size();
-                    feed.addToFolder(filter, dialogIds);
-                }
-                final UndoView undoView = getUndoView();
-                if (undoView != null) {
-                    undoView.showWithAction(dialogIds.size() == 1 ? dialogIds.get(0) : 0, checked ? UndoView.ACTION_REMOVED_FROM_FOLDER : UndoView.ACTION_ADDED_TO_FOLDER, count, filter, null, null);
-                }
-            }
-            hideActionMode(true);
-        });
-        showDialog(sheet);
+        FiltersListBottomSheet.showForFeed(this, dialogIds, this::getUndoView, () -> hideActionMode(true));
     }
 
     private void showDoneItem(boolean show) {
@@ -11593,8 +11567,11 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     }
 
     private ArrayList<MessageObject> forwardMessages;
+    private static final int FORWARD_SHOW_ALL = 0;
+    private static final int FORWARD_HIDE_SENDER = 1;
+    private static final int FORWARD_HIDE_ALL = 2;
     /** What the user has chosen for the name and the captions, null for the defaults. */
-    private Boolean forwardHidden;
+    private Integer forwardHidden;
 
     /** With them the menu of the send button has the item for the sender's name and the captions. */
     public void setForwardMessages(ArrayList<MessageObject> messages) {
@@ -11602,11 +11579,11 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     }
 
     public boolean hideForwardSender(ArrayList<MessageObject> messages) {
-        return forwardHidden != null ? forwardHidden : MessagePreviewParams.hideSenderByDefault(messages);
+        return forwardHidden != null ? forwardHidden != FORWARD_SHOW_ALL : MessagePreviewParams.hideSenderByDefault(messages);
     }
 
     public boolean hideForwardCaption(ArrayList<MessageObject> messages) {
-        return forwardHidden != null ? forwardHidden && MessagePreviewParams.hasCaption(messages) : MessagePreviewParams.hideCaptionByDefault(messages);
+        return forwardHidden != null ? forwardHidden == FORWARD_HIDE_ALL && MessagePreviewParams.hasCaption(messages) : MessagePreviewParams.hideCaptionByDefault(messages);
     }
 
     public void setSharedMedia(ArrayList<MediaController.PhotoEntry> entries, CharSequence initialCaption) {
@@ -12252,13 +12229,28 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             final MessagePreviewView.ToggleButton senderButton = new MessagePreviewView.ToggleButton(
                 getContext(),
                 R.raw.name_hide, getString(hasCaption ? R.string.ForwardShowNameAndText : R.string.ShowSendersName),
-                R.raw.name_show, getString(hasCaption ? R.string.ForwardHideNameAndText : R.string.HideSendersName),
+                R.raw.name_show, getString(R.string.HideSendersName),
                 getResourceProvider()
             );
-            senderButton.setState(hideForwardSender(forwardMessages), false);
+            // the presses go around: hide the name, hide the text too, show everything
+            final Utilities.Callback<Boolean> update = animated -> {
+                final boolean senderHidden = hideForwardSender(forwardMessages);
+                if (senderHidden && hasCaption && !hideForwardCaption(forwardMessages)) {
+                    senderButton.setState(true, getString(R.string.ForwardHideText), animated);
+                } else {
+                    senderButton.setState(senderHidden, animated);
+                }
+            };
+            update.run(false);
             senderButton.setOnClickListener(v -> {
-                forwardHidden = !hideForwardSender(forwardMessages);
-                senderButton.setState(forwardHidden, true);
+                if (!hideForwardSender(forwardMessages)) {
+                    forwardHidden = FORWARD_HIDE_SENDER;
+                } else if (hasCaption && !hideForwardCaption(forwardMessages)) {
+                    forwardHidden = FORWARD_HIDE_ALL;
+                } else {
+                    forwardHidden = FORWARD_SHOW_ALL;
+                }
+                update.run(true);
             });
             options.addView(senderButton, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
         }

@@ -7,7 +7,6 @@ import android.animation.AnimatorListenerAdapter;
 import android.animation.AnimatorSet;
 import android.animation.ObjectAnimator;
 import android.content.Context;
-import android.content.DialogInterface;
 import android.content.Intent;
 import android.graphics.Canvas;
 import android.graphics.ColorFilter;
@@ -26,7 +25,6 @@ import android.view.ViewGroup;
 import android.view.animation.Interpolator;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
-import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -49,8 +47,8 @@ import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.ActionBarMenu;
 import org.telegram.ui.ActionBar.ActionBarMenuItem;
-import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
+import org.telegram.ui.ActionBar.INavigationLayout;
 import org.telegram.ui.ActionBar.SimpleTextView;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.ActionBar.ThemeBind;
@@ -67,6 +65,7 @@ import org.telegram.ui.Components.FragmentFloatingButton;
 import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RadialProgressView;
+import org.telegram.ui.Components.SizeNotifierFrameLayout;
 import org.telegram.ui.Components.blur3.BlurredBackgroundDrawableViewFactory;
 import org.telegram.ui.Components.blur3.DownscaleScrollableNoiseSuppressor;
 import org.telegram.ui.Components.blur3.drawable.BlurredBackgroundDrawable;
@@ -156,6 +155,8 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
     private boolean fullyVisible;
     private float actionModeFactor;
     private float searchFactor;
+    /** The tabs are hidden while the feed is scrolled down. */
+    private float tabsHiddenFactor;
 
     private FeedController getFeed() {
         return FeedController.getInstance(currentAccount);
@@ -275,12 +276,12 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
 
             @Override
             public void openProfile(boolean byAvatar) {
-                openFolderSettings();
+                openTheme();
             }
         };
         avatarContainer.setGlassMode();
         avatarContainer.setClipChildren(false);
-        avatarContainer.setOnClickListener(v -> openFolderSettings());
+        avatarContainer.setOnClickListener(v -> openTheme());
         actionBar.addView(avatarContainer, 0, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.MATCH_PARENT, Gravity.TOP | Gravity.LEFT, 0, 0, HEADER_BUTTONS_WIDTH_DP, 0));
         actionBar.setChatAvatarContainer(avatarContainer);
         actionBar.setAvatarContainerFillsWidth(true);
@@ -304,19 +305,16 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
         updateHeader();
     }
 
-    private void openFolderSettings() {
+    /** The page of the open theme. Without themes it is the screen of the first one. */
+    private void openTheme() {
         if (tabsView.isEditing()) {
             return;
         }
-        // without folders it is the screen of the first one
-        openFolderSettings(getFeed().getFolder(getFeed().getOpenedFolderId()));
-    }
-
-    private void openFolderSettings(@Nullable MessagesController.DialogFilter folder) {
-        if (isRecommendations(folder)) {
-            presentFragment(FeedFiltersActivity.ofFolder(folder.id)); // there is nothing else to set in it
+        final MessagesController.DialogFilter folder = getFeed().getFolder(getFeed().getOpenedFolderId());
+        if (folder != null) {
+            presentFragment(new FeedThemeActivity(folder.id));
         } else {
-            presentFragment(FilterCreateActivity.ofFeed(folder, null));
+            presentFragment(FilterCreateActivity.ofFeed(null, null));
         }
     }
 
@@ -390,8 +388,9 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
         FragmentFloatingButton.setAnimatedVisibility(settingsItem, itemsAlpha);
         FragmentFloatingButton.setAnimatedVisibility(doneItem, doneAlpha);
 
-        final float tabsAlpha = hasTabs() ? 1f - searchFactor : 0f;
+        final float tabsAlpha = hasTabs() ? (1f - searchFactor) * (1f - tabsHiddenFactor) : 0f;
         tabsView.setAlpha(tabsAlpha);
+        tabsView.setTranslationY(-dp(TABS_FEED_HEIGHT_DP) * tabsHiddenFactor);
         tabsView.setVisibility(tabsAlpha > 0 ? View.VISIBLE : View.GONE);
         root.invalidate();
 
@@ -417,7 +416,7 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
     }
 
     private void checkEmptyPagePosition(@Nullable Page page) {
-        if (page != null && page.chat == null) {
+        if (page != null && page.chat == null && !(page.view instanceof LoadingView)) {
             page.view.setPadding(0, getHeaderHeight() + (hasTabs() ? dp(TABS_FEED_HEIGHT_DP) : 0), 0, getNavigationBarHeight() + dp(DialogsActivity.MAIN_TABS_HEIGHT_WITH_MARGINS));
         }
     }
@@ -444,7 +443,7 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
     private final RectF capturePosition = new RectF();
 
     private void capturePage(Canvas canvas, RectF position, @Nullable Page page) {
-        if (page == null || page.chat == null) {
+        if (page == null || page.chat == null && !(page.view instanceof LoadingView)) {
             return;
         }
         final float x = page.view.getTranslationX();
@@ -456,7 +455,11 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
         canvas.save();
         canvas.translate(x, 0);
         canvas.clipRect(capturePosition);
-        page.chat.drawFeed(canvas, capturePosition);
+        if (page.chat != null) {
+            page.chat.drawFeed(canvas, capturePosition);
+        } else {
+            page.view.draw(canvas);
+        }
         canvas.restore();
     }
 
@@ -630,7 +633,12 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
 
             @Override
             public void onDeletePressed(int id) {
-                showDeleteAlert(getFolderByTab(id));
+                final MessagesController.DialogFilter folder = getFolderByTab(id);
+                if (isRecommendations(folder)) {
+                    getFeed().setRecommendationsEnabled(false);
+                } else if (folder != null) {
+                    FeedSettingsActivity.showDeleteAlert(FeedActivity.this, folder, null);
+                }
             }
 
             @Override
@@ -687,6 +695,9 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
 
     private void setTabsEditing(boolean editing) {
         tabsView.setIsEditing(editing);
+        if (getChat() != null) {
+            getChat().setFeedPanelsLocked(editing);
+        }
         // a long name does not go under the wider button
         final ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) avatarContainer.getLayoutParams();
         lp.rightMargin = dp(editing ? 130 : HEADER_BUTTONS_WIDTH_DP);
@@ -737,31 +748,15 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
                 }
             })
             .addIf(getFeed().getFolders().size() > 1, R.drawable.tabs_reorder, LocaleController.getString(R.string.FilterReorder), () -> setTabsEditing(true))
-            .add(isRecommendations(folder) ? R.drawable.msg_customize : R.drawable.msg_edit, LocaleController.getString(isRecommendations(folder) ? R.string.FeedFilters : R.string.FeedThemeEdit), () -> openFolderSettings(folder))
+            .add(R.drawable.msg_customize, LocaleController.getString(R.string.FeedThemeSettings), () -> FeedSettingsActivity.openThemeSettings(this, folder))
             .addIf(getFeed().getFolderUnreadCount(folder.id) > 0, R.drawable.msg_markread, LocaleController.getString(R.string.MarkAllAsRead), () -> getFeed().markFolderAsRead(folder.id))
-            .add(R.drawable.msg_delete, LocaleController.getString(R.string.FilterDeleteItem), true, () -> showDeleteAlert(folder))
+            .addIf(isRecommendations(folder), R.drawable.msg_archive_hide, LocaleController.getString(R.string.FeedThemeHide), () -> getFeed().setRecommendationsEnabled(false))
+            .addIf(!isRecommendations(folder), R.drawable.msg_delete, LocaleController.getString(R.string.FilterDeleteItem), true, () -> FeedSettingsActivity.showDeleteAlert(this, folder, null))
             .setDimAlpha(0x60)
             .setGravity(Gravity.LEFT)
             .translate(dp(-12), dp(-4))
             .show();
         return true;
-    }
-
-    private void showDeleteAlert(@Nullable MessagesController.DialogFilter folder) {
-        if (folder == null || getParentActivity() == null) {
-            return;
-        }
-        final AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
-        builder.setTitle(LocaleController.getString(R.string.FeedThemeDelete));
-        builder.setMessage(LocaleController.getString(R.string.FeedThemeDeleteAlert));
-        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
-        builder.setPositiveButton(LocaleController.getString(R.string.Delete), (dialog, which) -> getFeed().removeFolder(folder));
-        final AlertDialog alertDialog = builder.create();
-        showDialog(alertDialog);
-        final TextView button = (TextView) alertDialog.getButton(DialogInterface.BUTTON_POSITIVE);
-        if (button != null) {
-            ThemeBind.textColor(button, Theme.key_text_RedBold, resourceProvider);
-        }
     }
 
     // the posts
@@ -788,6 +783,7 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
     private void onPageChanged() {
         actionModeFactor = 0;
         searchFactor = 0;
+        tabsHiddenFactor = 0;
         updateFolderInfo();
         updateHeader();
         updateStatusBar();
@@ -837,6 +833,9 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
                 final Page cached = cachedPages.remove(i);
                 AndroidUtilities.removeFromParent(cached.view);
                 pagesLayout.addView(cached.view, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+                if (cached.chat != null) {
+                    cached.chat.showFeedPanels(false);
+                }
                 dispatchInsets(cached);
                 return cached;
             }
@@ -846,7 +845,8 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
             createChat(newPage);
         }
         if (newPage.chat == null) {
-            newPage.view = createEmptyView(getContext(), folderId);
+            newPage.view = folderId == FeedRecommendations.FOLDER_ID && getFeed().hasPendingChannels(folderId) ?
+                    new LoadingView(getContext(), resourceProvider) : createEmptyView(getContext(), folderId);
             pagesLayout.addView(newPage.view, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
             checkEmptyPagePosition(newPage);
         }
@@ -861,10 +861,11 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
         if (!chat.onFragmentCreate()) {
             return;
         }
-        chat.setFeedDelegate((actionModeFactor, searchFactor) -> {
+        chat.setFeedDelegate((actionModeFactor, searchFactor, panelsHiddenFactor) -> {
             if (this.page == page) {
                 this.actionModeFactor = actionModeFactor;
                 this.searchFactor = searchFactor;
+                this.tabsHiddenFactor = panelsHiddenFactor;
                 updateHeader();
             }
         });
@@ -980,6 +981,9 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
 
     private void setNextPage(int folderId, boolean forward) {
         dropNextPage();
+        if (getChat() != null) {
+            getChat().showFeedPanels(true); // the tabs are the same for both
+        }
         animatingForward = forward;
         nextPage = obtainPage(folderId);
         setPagesTranslation(0);
@@ -1198,7 +1202,7 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
             } else if (ev != null && ev.getAction() == MotionEvent.ACTION_DOWN) {
                 additionalOffset = 0;
             }
-            if (ev != null && ev.getAction() == MotionEvent.ACTION_DOWN && !startedTracking && !maybeStartTracking && tabsView.getVisibility() == VISIBLE) {
+            if (ev != null && ev.getAction() == MotionEvent.ACTION_DOWN && !startedTracking && !maybeStartTracking && hasTabs() && searchFactor == 0) {
                 startedTrackingPointerId = ev.getPointerId(0);
                 maybeStartTracking = true;
                 startedTrackingX = (int) ev.getX();
@@ -1316,6 +1320,10 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
         }
         if (page.folderId != getFeed().getOpenedFolderId() || !page.isActual()) {
             openFolder();
+        } else if (page.chat == null && page.view instanceof LoadingView) {
+            if (!getFeed().hasPendingChannels(page.folderId)) {
+                openFolder(); // there will be no posts: it says why
+            }
         } else if (page.chat == null) {
             updateEmptyView(page.view, page.folderId);
         }
@@ -1364,6 +1372,22 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
 
     // nothing to show yet
 
+    /** The recommendations are being chosen: the same as a chat whose messages are being loaded. */
+    private static class LoadingView extends SizeNotifierFrameLayout {
+        LoadingView(Context context, Theme.ResourcesProvider resourceProvider) {
+            super(context);
+            setClickable(true);
+            setBackgroundImage(Theme.getCachedWallpaper(), Theme.isWallpaperMotion());
+            final View background = new View(context);
+            background.setBackground(Theme.createServiceDrawable(dp(18), background, this));
+            addView(background, LayoutHelper.createFrame(36, 36, Gravity.CENTER));
+            final RadialProgressView progressBar = new RadialProgressView(context, resourceProvider);
+            progressBar.setSize(dp(28));
+            progressBar.setProgressColor(Theme.getColor(Theme.key_chat_serviceText, resourceProvider));
+            addView(progressBar, LayoutHelper.createFrame(32, 32, Gravity.CENTER));
+        }
+    }
+
     private View createEmptyView(Context context, int folderId) {
         final LinearLayout layout = new LinearLayout(context);
         layout.setOrientation(LinearLayout.VERTICAL);
@@ -1373,7 +1397,14 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
         layout.addView(new FiltersSetupActivity.HintInnerCell(context, R.raw.filters, null), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
         final ButtonWithCounterView button = new ButtonWithCounterView(context, resourceProvider);
         button.setRound();
-        button.setOnClickListener(v -> openFolderSettings(getFeed().getFolder(folderId)));
+        button.setOnClickListener(v -> {
+            final MessagesController.DialogFilter folder = getFeed().getFolder(folderId);
+            if (folder != null) {
+                FeedSettingsActivity.openThemeSettings(this, folder);
+            } else {
+                presentFragment(FilterCreateActivity.ofFeed(null, null));
+            }
+        });
         layout.addView(button, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48, 40, 0, 40, 0));
         layout.addView(new RadialProgressView(context, resourceProvider), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
         updateEmptyView(layout, folderId);
@@ -1404,6 +1435,23 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
 
     private boolean isSearching() {
         return getChat() != null && getChat().isFeedSearching();
+    }
+
+    private static boolean searchRequested;
+
+    /** Goes from a page of a theme back to the feed, to the search in this theme. */
+    static void searchIn(FeedThemeActivity from, int folderId) {
+        FeedController.getInstance(from.getCurrentAccount()).setOpenedFolderId(folderId);
+        searchRequested = true;
+        final INavigationLayout layout = from.getParentLayout();
+        if (layout != null) {
+            for (BaseFragment fragment : new ArrayList<>(layout.getFragmentStack())) {
+                if (fragment instanceof FeedSettingsActivity) {
+                    fragment.removeSelfFromStack();
+                }
+            }
+        }
+        from.finishFragment();
     }
 
     private void openSearch() {
@@ -1482,6 +1530,9 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
         if (!resumed) {
             resumed = true;
             updateTabs(false);
+            if (page != null && page.folderId != getFeed().getOpenedFolderId()) {
+                tabsView.selectTabWithStableId(getFeed().getOpenedFolderId()); // for the search from the page of a theme
+            }
             checkPage();
             if (!getFeed().getRecommendations().isReady()) {
                 openRecommendations(); // the first time; a return from a channel changes nothing
@@ -1514,6 +1565,10 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
             if (page != null && page.chat != null && !page.fullyVisible) {
                 page.fullyVisible = true;
                 page.chat.onBecomeFullyVisible();
+            }
+            if (searchRequested) {
+                searchRequested = false;
+                AndroidUtilities.runOnUIThread(this::openSearch);
             }
         }
     }

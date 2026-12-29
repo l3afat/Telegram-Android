@@ -22,6 +22,7 @@ import org.telegram.ui.Components.ForegroundDetector;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -40,6 +41,8 @@ public class FeedController extends BaseController implements NotificationCenter
     private static final String KEY_PINS = "pins";
     private static final String KEY_OPENED_FOLDER = "opened_folder";
     private static final String KEY_MAIN_FOLDER = "main_folder";
+    private static final String KEY_RECOMMENDATIONS_PLACE = "recommendations_place";
+    private static final String KEY_COUNTER = "counter";
 
     /** Which folder the feed opens at: one of these or a folder's id. */
     public static final int MAIN_LAST_OPENED = 0;
@@ -146,6 +149,9 @@ public class FeedController extends BaseController implements NotificationCenter
     private final LongSparseArray<Integer> topMessageIds = new LongSparseArray<>();
     private int openedFolderId;
     private int mainFolder;
+    /** Where the hidden recommendations are among the other folders in the settings. */
+    private int recommendationsPlace;
+    private boolean counterEnabled = true;
     /** Folder's id to its pinned posts, newest first. */
     private final SparseArray<ArrayList<Pin>> pins = new SparseArray<>();
     private final HashSet<Long> requestedDialogs = new HashSet<>();
@@ -268,6 +274,8 @@ public class FeedController extends BaseController implements NotificationCenter
             filters.load(preferences.getString(KEY_FILTERS, null));
             openedFolderId = preferences.getInt(KEY_OPENED_FOLDER, 0);
             mainFolder = preferences.getInt(KEY_MAIN_FOLDER, MAIN_LAST_OPENED);
+            recommendationsPlace = preferences.getInt(KEY_RECOMMENDATIONS_PLACE, 0);
+            counterEnabled = preferences.getBoolean(KEY_COUNTER, true);
             loadPins(preferences.getString(KEY_PINS, null));
         } catch (Exception e) {
             FileLog.e(e);
@@ -327,6 +335,8 @@ public class FeedController extends BaseController implements NotificationCenter
             filters.clear();
             openedFolderId = 0;
             mainFolder = MAIN_LAST_OPENED;
+            recommendationsPlace = 0;
+            counterEnabled = true;
             pins.clear();
             checkedPins.clear();
             recommendations.clear();
@@ -382,14 +392,59 @@ public class FeedController extends BaseController implements NotificationCenter
             return;
         }
         if (enabled) {
-            final MessagesController.DialogFilter folder = new MessagesController.DialogFilter();
-            folder.id = FeedRecommendations.FOLDER_ID;
-            folder.name = LocaleController.getString(R.string.FeedRecommendations);
-            folder.color = -1;
-            saveFolder(folder);
+            folders.add(Math.max(0, Math.min(recommendationsPlace, folders.size())), createRecommendationsFolder());
         } else {
-            removeFolder(getFolder(FeedRecommendations.FOLDER_ID));
+            // the filters and the pinned posts wait for its return
+            final MessagesController.DialogFilter folder = getFolder(FeedRecommendations.FOLDER_ID);
+            setRecommendationsPlace(folders.indexOf(folder));
+            folders.remove(folder);
+            positions.remove(folder.id);
+            if (mainFolder == folder.id) {
+                setMainFolder(MAIN_LAST_OPENED);
+            }
         }
+        onFoldersChanged();
+    }
+
+    private static MessagesController.DialogFilter createRecommendationsFolder() {
+        final MessagesController.DialogFilter folder = new MessagesController.DialogFilter();
+        folder.id = FeedRecommendations.FOLDER_ID;
+        folder.name = LocaleController.getString(R.string.FeedRecommendations);
+        folder.color = -1;
+        return folder;
+    }
+
+    private void setRecommendationsPlace(int place) {
+        recommendationsPlace = place;
+        getPreferences().edit().putInt(KEY_RECOMMENDATIONS_PLACE, place).apply();
+    }
+
+    /** The folders as they are in the settings: the recommendations are among them even when they are hidden. */
+    public ArrayList<MessagesController.DialogFilter> getAllFolders() {
+        final ArrayList<MessagesController.DialogFilter> result = new ArrayList<>(folders);
+        if (!hasRecommendations()) {
+            result.add(Math.max(0, Math.min(recommendationsPlace, result.size())), createRecommendationsFolder());
+        }
+        return result;
+    }
+
+    public void setFoldersOrder(ArrayList<Integer> ids) {
+        if (!hasRecommendations()) {
+            setRecommendationsPlace(ids.indexOf(FeedRecommendations.FOLDER_ID));
+        }
+        Collections.sort(folders, (a, b) -> Integer.compare(ids.indexOf(a.id), ids.indexOf(b.id)));
+        onFoldersReordered();
+    }
+
+    /** The number of unread posts under the feed in the tabs of the main screen. */
+    public boolean isCounterEnabled() {
+        return counterEnabled;
+    }
+
+    public void setCounterEnabled(boolean enabled) {
+        counterEnabled = enabled;
+        getPreferences().edit().putBoolean(KEY_COUNTER, enabled).apply();
+        getNotificationCenter().postNotificationName(NotificationCenter.feedUnreadUpdated);
     }
 
     /** Adds the folder or applies its changed name, colour and channels. */
@@ -460,10 +515,14 @@ public class FeedController extends BaseController implements NotificationCenter
     }
 
     public void setFolderAvatar(BackupImageView imageView, AvatarDrawable drawable, int folderId, CharSequence name) {
+        setFolderAvatar(imageView, drawable, folderId, name, "50_50");
+    }
+
+    public void setFolderAvatar(BackupImageView imageView, AvatarDrawable drawable, int folderId, CharSequence name, String filter) {
         setFolderAvatar(drawable, folderId, name);
         final File photo = getFolderPhoto(folderId);
         if (photo != null) {
-            imageView.setImage(ImageLocation.getForPath(photo.getAbsolutePath()), "50_50", drawable, null);
+            imageView.setImage(ImageLocation.getForPath(photo.getAbsolutePath()), filter, drawable, null);
         } else {
             imageView.setImageDrawable(drawable);
         }
@@ -605,6 +664,14 @@ public class FeedController extends BaseController implements NotificationCenter
         }
     }
 
+    /** The feed always opens at this folder. */
+    public boolean isMainFolder(int folderId) {
+        if (folders.isEmpty()) {
+            return false;
+        }
+        return folderId == (mainFolder == MAIN_LEFTMOST ? folders.get(0).id : mainFolder == MAIN_RIGHTMOST ? folders.get(folders.size() - 1).id : mainFolder) && folderId != MAIN_LAST_OPENED;
+    }
+
     public int getMainFolder() {
         return mainFolder;
     }
@@ -737,6 +804,17 @@ public class FeedController extends BaseController implements NotificationCenter
         for (int i = 0; i < dialogIds.size(); i++) {
             final TLRPC.Dialog dialog = getMessagesController().dialogs_dict.get(dialogIds.get(i));
             if (dialog != null && dialog.unread_count > 0 && dialog.top_message > 0) {
+                onPostsRead(folderId, dialog.id, dialog.top_message, dialog.last_message_date, dialog.unread_count);
+            }
+        }
+    }
+
+    /** The user is at the end of the feed: nothing in it is unread. */
+    public void onEndReached(int folderId) {
+        final ArrayList<Long> dialogIds = getChannels(folderId);
+        for (int i = 0; i < dialogIds.size(); i++) {
+            final TLRPC.Dialog dialog = getMessagesController().dialogs_dict.get(dialogIds.get(i));
+            if (dialog != null && dialog.top_message > 0 && getUnreadCount(folderId, dialog.id) > 0) {
                 onPostsRead(folderId, dialog.id, dialog.top_message, dialog.last_message_date, dialog.unread_count);
             }
         }
@@ -893,7 +971,7 @@ public class FeedController extends BaseController implements NotificationCenter
         for (int i = 0; i < array.length(); i++) {
             final JSONObject object = array.getJSONObject(i);
             final int folderId = object.getInt("folder");
-            if (getFolder(folderId) != null) {
+            if (getFolder(folderId) != null || folderId == FeedRecommendations.FOLDER_ID) {
                 addPin(folderId, new Pin(object.getLong("dialog"), object.getInt("id"), object.getInt("date"), object.optLong("group")));
             }
         }
@@ -1022,17 +1100,17 @@ public class FeedController extends BaseController implements NotificationCenter
         return removed;
     }
 
-    private boolean canPin(MessagesController.DialogFilter folder, long dialogId) {
-        return folder.id == FeedRecommendations.FOLDER_ID ? !recommendations.isHidden(dialogId) : folder.alwaysShow.contains(dialogId);
+    private boolean canPin(int folderId, long dialogId) {
+        if (folderId == FeedRecommendations.FOLDER_ID) {
+            return !recommendations.isHidden(dialogId);
+        }
+        final MessagesController.DialogFilter folder = getFolder(folderId);
+        return folder != null && folder.alwaysShow.contains(dialogId);
     }
 
     public void restorePins(int folderId, ArrayList<Pin> removed) {
-        final MessagesController.DialogFilter folder = getFolder(folderId);
-        if (folder == null) {
-            return;
-        }
         for (int i = 0; i < removed.size(); i++) {
-            if (canPin(folder, removed.get(i).dialogId)) {
+            if (canPin(folderId, removed.get(i).dialogId)) {
                 addPin(folderId, removed.get(i));
             }
         }
@@ -1069,15 +1147,15 @@ public class FeedController extends BaseController implements NotificationCenter
     private void dropPinsOfRemovedChannels() {
         boolean changed = false;
         for (int i = pins.size() - 1; i >= 0; i--) {
-            final MessagesController.DialogFilter folder = getFolder(pins.keyAt(i));
-            if (folder == null) {
+            final int folderId = pins.keyAt(i);
+            if (getFolder(folderId) == null && folderId != FeedRecommendations.FOLDER_ID) {
                 pins.removeAt(i);
                 changed = true;
                 continue;
             }
             final ArrayList<Pin> list = pins.valueAt(i);
             for (int a = list.size() - 1; a >= 0; a--) {
-                if (!canPin(folder, list.get(a).dialogId)) {
+                if (!canPin(folderId, list.get(a).dialogId)) {
                     list.remove(a);
                     changed = true;
                 }

@@ -2474,11 +2474,16 @@ public class MessagePreviewView extends FrameLayout {
         }
 
         public void setState(boolean state1, boolean animated) {
-            if (!first && state1 == isState1) {
+            setState(state1, state1 ? text1 : text2, animated);
+        }
+
+        /** With another text, no longer than the texts of the two states. */
+        public void setState(boolean state1, String text, boolean animated) {
+            if (!first && state1 == isState1 && TextUtils.equals(text, textDrawable.getText())) {
                 return;
             }
             isState1 = state1;
-            textDrawable.setText(state1 ? text1 : text2, animated && !LocaleController.isRTL);
+            textDrawable.setText(text, animated && !LocaleController.isRTL);
             iconDrawable.setState(state1, animated);
             first = false;
 

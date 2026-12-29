@@ -583,6 +583,19 @@ public class FeedLoader implements NotificationCenter.NotificationCenterDelegate
         }
     }
 
+    /** There are posts after the shown ones that are not on the screen yet. */
+    public boolean hasNewer() {
+        if (phase != PHASE_IDLE || !pending.isEmpty()) {
+            return true;
+        }
+        for (int i = 0; i < channels.size(); i++) {
+            if (!channels.get(i).newer.buffer.isEmpty() || !channels.get(i).newer.isEnded()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public void onPostsRead(long dialogId) {
         final Channel channel = channelsById.get(dialogId);
         if (channel != null) {

@@ -402,7 +402,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             tabs[POSITION_CHATS].setCounter(null, false, animated);
         }
 
-        final int feedUnreadCount = FeedController.getInstance(currentAccount).getUnreadCount();
+        final int feedUnreadCount = FeedController.getInstance(currentAccount).isCounterEnabled() ? FeedController.getInstance(currentAccount).getUnreadCount() : 0;
         tabs[POSITION_FEED].setCounter(feedUnreadCount > 0 ? LocaleController.formatNumber(feedUnreadCount, ',') : null, false, animated);
     }
 

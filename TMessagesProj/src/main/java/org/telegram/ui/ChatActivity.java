@@ -1731,6 +1731,7 @@ public class ChatActivity extends BaseFragment implements
 
     private final static int share = 69;
     private final static int open_direct = 70;
+    private final static int add_to_feed = 90;
     private final static int remove_fee = 71;
     private final static int charge_fee = 72;
 
@@ -2789,7 +2790,7 @@ public class ChatActivity extends BaseFragment implements
                 isSubscriberSuggestions = !ChatObject.canManageMonoForum(currentAccount, currentChat);
             }
             dialog_id = -chatId;
-            if (ChatObject.isChannel(currentChat)) {
+            if (ChatObject.isChannel(currentChat) && !isRecommendations()) { // nothing to wait for in the channels of the recommendations
                 if (ChatObject.isNotInChat(currentChat) && !ChatObject.isMonoForum(currentChat) && !isThreadChat() && !isInScheduleMode()) {
                     waitingForGetDifference = true;
                     getMessagesController().startShortPoll(currentChat, classGuid, false, isGettingDifference -> {
@@ -3409,7 +3410,7 @@ public class ChatActivity extends BaseFragment implements
 
     public interface FeedDelegate {
         /** The header with the actions for the selected posts, or with the search, goes over the header of the feed. */
-        void onFeedHeaderChanged(float actionModeFactor, float searchFactor);
+        void onFeedHeaderChanged(float actionModeFactor, float searchFactor, float panelsHiddenFactor);
     }
 
     public void setFeedDelegate(FeedDelegate delegate) {
@@ -3431,8 +3432,78 @@ public class ChatActivity extends BaseFragment implements
 
     /** The search is only in the open folder, and its tabs are hidden meanwhile. */
     private float getVisibleFeedTabsHeight() {
-        return feedTabsHeight * (1f - animatorSearchFieldVisibility.getFloatValue());
+        return feedTabsHeight * (1f - animatorSearchFieldVisibility.getFloatValue()) * (1f - animatorFeedPanelsHidden.getFloatValue());
     }
+
+    // the tabs and the pinned posts give their place to the feed while it is scrolled down
+
+    private static final int FEED_PANELS_SCROLL_DP = 24;
+    private float feedPanelsScroll;
+    private boolean feedPanelsLocked;
+
+    private void onFeedScrolled(int dy) {
+        if (feedPanelsLocked || isFeedAtEnd()) {
+            showFeedPanels(true);
+            return;
+        }
+        if (dy > 0 != feedPanelsScroll > 0) {
+            feedPanelsScroll = 0;
+        }
+        feedPanelsScroll += dy;
+        if (Math.abs(feedPanelsScroll) > dp(FEED_PANELS_SCROLL_DP)) {
+            setFeedPanelsHidden(feedPanelsScroll > 0, true);
+        }
+    }
+
+    public void showFeedPanels(boolean animated) {
+        feedPanelsScroll = 0;
+        setFeedPanelsHidden(false, animated);
+    }
+
+    /** They stay while the tabs are being edited. */
+    public void setFeedPanelsLocked(boolean locked) {
+        feedPanelsLocked = locked;
+        if (locked) {
+            showFeedPanels(true);
+        }
+    }
+
+    private void setFeedPanelsHidden(boolean hidden, boolean animated) {
+        if (animatorFeedPanelsHidden.getValue() == hidden) {
+            return;
+        }
+        animatorFeedPanelsHidden.setValue(hidden, animated);
+        if (topPanelLayout != null && pinnedMessageView != null && pinnedMessageView.getTag() == null) {
+            topPanelLayout.setViewVisible(pinnedMessageView, !hidden, animated);
+        }
+    }
+
+    /** Everything is read once the user is at the end: what is not a post, or was deleted, may still be counted as unread. */
+    private void checkFeedEnd() {
+        if (chatListView.hasPendingAdapterUpdates() || !isFeedAtEnd()) {
+            return;
+        }
+        showFeedPanels(true);
+        if (isRecommendations() || FeedController.getInstance(currentAccount).getFolderUnreadCount(feedFolderId) == 0) {
+            return;
+        }
+        if (!feedLoader.hasNewer()) {
+            FeedController.getInstance(currentAccount).onEndReached(feedFolderId);
+        } else if (!feedNewerCheckScheduled) {
+            feedNewerCheckScheduled = true;
+            AndroidUtilities.runOnUIThread(checkFeedNewer, 1000); // they may be on their way
+        }
+    }
+
+    private boolean feedNewerCheckScheduled;
+    private final Runnable checkFeedNewer = () -> {
+        feedNewerCheckScheduled = false;
+        if (feedLoader != null && !isFinished && !paused && isFeedAtEnd() && feedLoader.hasNewer()) {
+            forwardEndReached[0] = false;
+            chatAdapter.updateRowsSafe();
+            checkScrollForLoad(false);
+        }
+    };
 
     public boolean isFeedSearching() {
         return actionBar != null && actionBar.isSearchFieldVisible();
@@ -4617,6 +4688,8 @@ public class ChatActivity extends BaseFragment implements
                     openForward(true);
                 } else if (id == share) {
                     share();
+                } else if (id == add_to_feed) {
+                    FiltersListBottomSheet.showForFeed(ChatActivity.this, new ArrayList<>(Collections.singletonList(dialog_id)), ChatActivity.this::getUndoView, null);
                 } else if (id == open_direct) {
                     if (currentChat == null) return;
                     presentFragment(ChatActivity.of(-currentChat.linked_monoforum_id));
@@ -5116,6 +5189,9 @@ public class ChatActivity extends BaseFragment implements
             headerItem.setSubMenuDelegate(new ActionBarMenuItem.ActionBarSubMenuItemDelegate() {
                 @Override
                 public void onShowSubMenu() {
+                    if (headerItem.hasSubItem(add_to_feed)) {
+                        headerItem.setSubItemShown(add_to_feed, FeedController.canAdd(currentChat));
+                    }
                     updateScrimSourceBitmap();
                 }
 
@@ -5256,6 +5332,10 @@ public class ChatActivity extends BaseFragment implements
             }
             if (currentUser != null && currentUser.self && getDialogId() != UserObject.VERIFY) {
                 headerItem.lazilyAddSubItem(add_shortcut, R.drawable.msg_home, LocaleController.getString(R.string.AddShortcut));
+            }
+            if (chatMode == 0 && !isTopic && ChatObject.isChannelAndNotMegaGroup(currentChat)) {
+                headerItem.lazilyAddSubItem(add_to_feed, R.drawable.msg_feed, LocaleController.getString(R.string.FeedAdd));
+                headerItem.setSubItemShown(add_to_feed, FeedController.canAdd(currentChat));
             }
             if (!isTopic && !ChatObject.isMonoForum(currentChat)) {
                 clearHistoryItem = headerItem.lazilyAddSubItem(clear_history, R.drawable.msg_clear,
@@ -7766,6 +7846,9 @@ public class ChatActivity extends BaseFragment implements
                     chatListThanosEffect.scroll(dx, dy);
                 }
                 scrollUp = dy < 0;
+                if (isFeedPage() && dy != 0 && (scrollByTouch || recyclerView.getScrollState() == RecyclerView.SCROLL_STATE_DRAGGING)) {
+                    onFeedScrolled(dy);
+                }
                 int firstVisibleItem = chatLayoutManager.findFirstVisibleItemPosition();
                 if (dy != 0 && (scrollByTouch && recyclerView.getScrollState() == RecyclerView.SCROLL_STATE_SETTLING) || recyclerView.getScrollState() == RecyclerView.SCROLL_STATE_DRAGGING) {
                     if (forceNextPinnedMessageId != 0) {
@@ -18344,6 +18427,7 @@ public class ChatActivity extends BaseFragment implements
             updateFeedNoForwards();
             if (isFeedPage() && !firstLoading && !paused && !getMessagesController().ignoreSetOnline) {
                 markFeedPostsAsRead(inLayout);
+                checkFeedEnd();
             }
         } else if (!firstLoading && !paused && !inPreviewMode && (chatMode == 0 || chatMode == MODE_SUGGESTIONS) && !getMessagesController().ignoreSetOnline) {
             int scheduledRead = 0;
@@ -31111,7 +31195,7 @@ public class ChatActivity extends BaseFragment implements
                     changed = true;
 
                     if (topPanelLayout != null && pinnedMessageView != null) {
-                        topPanelLayout.setViewVisible(pinnedMessageView, true, animated);
+                        topPanelLayout.setViewVisible(pinnedMessageView, !animatorFeedPanelsHidden.getValue(), animated);
                     }
                 }
                 for (int a = 0; a < pinnedNextAnimation.length; a++) {
@@ -49509,7 +49593,7 @@ public class ChatActivity extends BaseFragment implements
             checkUi_topFade();
         }
         if (feedDelegate != null) {
-            feedDelegate.onFeedHeaderChanged(actionModeFactor, searchFactor);
+            feedDelegate.onFeedHeaderChanged(actionModeFactor, searchFactor, animatorFeedPanelsHidden.getFloatValue());
         }
     }
 
@@ -49568,6 +49652,10 @@ public class ChatActivity extends BaseFragment implements
                     checkUi_feedHeader();
                 }
             }
+        } else if (id == ANIMATOR_ID_FEED_PANELS_HIDDEN) {
+            invalidateChatListViewTopPadding();
+            checkUi_topPanelPositions();
+            checkUi_feedHeader();
         } else if (id == ANIMATOR_ID_SEARCH_HASHTAG_HISTORY_VISIBILITY) {
             checkUi_hashtagSearchHistoryVisibility();
         }
@@ -49589,6 +49677,7 @@ public class ChatActivity extends BaseFragment implements
     private static final int ANIMATOR_ID_SEARCH_RESULT_LIST_VISIBILITY = 4;
     private static final int ANIMATOR_ID_SEARCH_FIELD_VISIBILITY = 5;
     private static final int ANIMATOR_ID_SEARCH_HASHTAG_HISTORY_VISIBILITY = 6;
+    private static final int ANIMATOR_ID_FEED_PANELS_HIDDEN = 7;
 
     private final BoolAnimator animatorPullingDownContainerVisibility = new BoolAnimator(ANIMATOR_ID_PULLING_DOWN_CONTAINER_VISIBILITY, this, CubicBezierInterpolator.EASE_OUT_QUINT, 320);
     private final BoolAnimator animatorRoundMessageCameraVisibility = new BoolAnimator(ANIMATOR_ID_ROUND_MESSAGE_CAMERA_VISIBILITY, this, CubicBezierInterpolator.EASE_OUT_QUINT, 520);
@@ -49596,6 +49685,7 @@ public class ChatActivity extends BaseFragment implements
     private final BoolAnimator animatorHideTopPanelByEmojiKeyboardExpanded = new BoolAnimator(ANIMATOR_ID_HIDE_TOP_PANEL_BY_EMOJI_KEYBOARD_EXPANDED, this, CubicBezierInterpolator.EASE_OUT_QUINT, 320);
     private final BoolAnimator animatorSearchResultAsListVisibility = new BoolAnimator(ANIMATOR_ID_SEARCH_RESULT_LIST_VISIBILITY, this, CubicBezierInterpolator.EASE_OUT_QUINT, 320);
     private final BoolAnimator animatorSearchFieldVisibility = new BoolAnimator(ANIMATOR_ID_SEARCH_FIELD_VISIBILITY, this, CubicBezierInterpolator.EASE_OUT_QUINT, 320);
+    private final BoolAnimator animatorFeedPanelsHidden = new BoolAnimator(ANIMATOR_ID_FEED_PANELS_HIDDEN, this, CubicBezierInterpolator.EASE_OUT_QUINT, 320);
     private final BoolAnimator animatorSearchHashtagHistoryVisibility = new BoolAnimator(ANIMATOR_ID_SEARCH_HASHTAG_HISTORY_VISIBILITY, this, CubicBezierInterpolator.EASE_OUT_QUINT, 320);
 
     public static final int MESSAGE_INPUT_CONTAINER = 1;

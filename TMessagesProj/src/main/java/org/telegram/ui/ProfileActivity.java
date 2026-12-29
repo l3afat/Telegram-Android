@@ -145,6 +145,7 @@ import org.telegram.messenger.ContactsController;
 import org.telegram.messenger.DialogObject;
 import org.telegram.messenger.DocumentObject;
 import org.telegram.messenger.Emoji;
+import org.telegram.messenger.FeedController;
 import org.telegram.messenger.FileLoader;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.FlagSecureReason;
@@ -247,6 +248,7 @@ import org.telegram.ui.Components.CrossfadeDrawable;
 import org.telegram.ui.Components.CubicBezierInterpolator;
 import org.telegram.ui.Components.DotDividerSpan;
 import org.telegram.ui.Components.EmojiPacksAlert;
+import org.telegram.ui.Components.FiltersListBottomSheet;
 import org.telegram.ui.Components.FloatingDebug.FloatingDebugController;
 import org.telegram.ui.Components.Forum.ForumUtilities;
 import org.telegram.ui.Components.HintsController;
@@ -602,6 +604,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
     private final static int view_discussion = 22;
     private final static int delete_topic = 23;
     private final static int report = 24;
+    private final static int add_to_feed = 90;
 
     private final static int edit_info = 30;
     private final static int logout = 31;
@@ -3169,6 +3172,8 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                     presentFragment(fragment);
                 } else if (id == share) {
                     onShareClicked();
+                } else if (id == add_to_feed) {
+                    FiltersListBottomSheet.showForFeed(ProfileActivity.this, new ArrayList<>(Collections.singletonList(-chatId)), ProfileActivity.this::getUndoView, null);
                 } else if (id == add_shortcut) {
                     try {
                         long did;
@@ -13203,6 +13208,9 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                     }
                     if (topicId == 0) {
                         otherItem.addSubItem(add_shortcut, R.drawable.msg_home, LocaleController.getString(R.string.AddShortcut));
+                    }
+                    if (topicId == 0 && FeedController.canAdd(chat)) {
+                        otherItem.addSubItem(add_to_feed, R.drawable.msg_feed, LocaleController.getString(R.string.FeedAdd));
                     }
                     if (currentChat.creator) {
                         otherItem.addColoredGap();
