@@ -1256,6 +1256,30 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
         }
     }
 
+    /** The next photos of a feed's theme: the ids of the posts of its channels can be the same. */
+    public void addFeedPhotos(ArrayList<MessageObject> messages, boolean newer, int startOffset, int total, int classGuid) {
+        if (classGuid != this.classGuid) {
+            return;
+        }
+        for (int i = 0; i < messages.size(); i++) {
+            final MessageObject message = messages.get(newer ? messages.size() - 1 - i : i);
+            if (imagesByIds[0].indexOfKey(-message.feedMediaKey) >= 0) {
+                continue;
+            }
+            imagesByIds[0].put(-message.feedMediaKey, message);
+            if (newer) {
+                imagesArr.add(0, message);
+                currentIndex++;
+            } else {
+                imagesArr.add(message);
+            }
+        }
+        this.startOffset = startOffset;
+        totalImagesCount = total;
+        endReached[0] = startOffset + imagesArr.size() >= totalImagesCount;
+        setImages();
+    }
+
     public void addPhoto(MessageObject message, int classGuid) {
         if (classGuid != this.classGuid) {
             return;
@@ -3059,6 +3083,11 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
         default boolean onDeletePhoto(int index) {
             return true;
         }
+        /** Only after a jump to a date: the ones before the first. */
+        default boolean loadNewer() {
+            return false;
+        }
+
         default boolean canLoadMoreAvatars() {
             return true;
         }
@@ -14842,7 +14871,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                     if (startOffset > 0 && switchingToIndex < 5 && !imagesArr.isEmpty()) {
                         int loadFromMinId = imagesArr.get(0).getId();
                         int loadIndex = 0;
-                        if (!placeProvider.loadMore()) {
+                        if (!placeProvider.loadNewer() && !placeProvider.loadMore()) {
                             MediaDataController.getInstance(currentAccount).loadMedia(loadIndex == 0 ? currentDialogId : mergeDialogId, 40, 0, loadFromMinId, sharedMediaType, topicId, 1, classGuid, 0, currentFilterTag, null);
                             loadingMoreImages = true;
                         }

@@ -163,13 +163,31 @@ public class CalendarActivity extends BaseFragment implements NotificationCenter
         selectOutlinePaint.setStrokeWidth(dp(2));
     }
 
+    private StoriesController.StoriesList themeStories;
+    private FeedMediaCalendar themeCalendar;
+    private boolean themeCalendarShown;
+
+    /** The stories of a feed's theme instead of a chat's. */
+    public CalendarActivity setThemeStories(StoriesController.StoriesList stories) {
+        themeStories = stories;
+        return this;
+    }
+
+    /** The media of a feed's theme instead of a chat's. */
+    public CalendarActivity setThemeCalendar(FeedMediaCalendar calendar) {
+        themeCalendar = calendar;
+        return this;
+    }
+
     @Override
     public boolean onFragmentCreate() {
         dialogId = getArguments().getLong("dialog_id");
         topicId = getArguments().getLong("topic_id");
         calendarType = getArguments().getInt("type");
 
-        if (calendarType == TYPE_PROFILE_STORIES) {
+        if (themeStories != null) {
+            storiesList = themeStories;
+        } else if (calendarType == TYPE_PROFILE_STORIES) {
             storiesList = MessagesController.getInstance(currentAccount).getStoriesController().getStoriesList(dialogId, StoriesController.StoriesList.TYPE_PINNED);
         } else if (calendarType == TYPE_ARCHIVED_STORIES) {
             storiesList = MessagesController.getInstance(currentAccount).getStoriesController().getStoriesList(dialogId, StoriesController.StoriesList.TYPE_ARCHIVE);
@@ -578,6 +596,17 @@ public class CalendarActivity extends BaseFragment implements NotificationCenter
             return;
         }
         loading = true;
+        if (themeCalendar != null) {
+            final TLRPC.TL_messages_searchResultsCalendar res = themeCalendar.toServerResult();
+            if (themeCalendarShown) { // it is given all at once
+                res.periods.clear();
+                res.messages.clear();
+            }
+            themeCalendarShown = true;
+            listView.setItemAnimator(null);
+            AndroidUtilities.runOnUIThread(() -> onLoaded(res));
+            return;
+        }
         TLRPC.TL_messages_getSearchResultsCalendar req = new TLRPC.TL_messages_getSearchResultsCalendar();
         if (photosVideosTypeFilter == SharedMediaLayout.FILTER_PHOTOS_ONLY) {
             req.filter = new TLRPC.TL_inputMessagesFilterPhotos();
@@ -596,87 +625,89 @@ public class CalendarActivity extends BaseFragment implements NotificationCenter
         }
         req.offset_id = lastId;
 
-        Calendar calendar = Calendar.getInstance();
         listView.setItemAnimator(null);
         getConnectionsManager().sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
             if (error == null) {
-                TLRPC.TL_messages_searchResultsCalendar res = (TLRPC.TL_messages_searchResultsCalendar) response;
-
-                for (int i = 0; i < res.periods.size(); i++) {
-                    TLRPC.TL_searchResultsCalendarPeriod period = res.periods.get(i);
-                    calendar.setTimeInMillis(period.date * 1000L);
-                    int month = calendar.get(Calendar.YEAR) * 100 + calendar.get(Calendar.MONTH);
-                    SparseArray<PeriodDay> messagesByDays = messagesByYearMounth.get(month);
-                    if (messagesByDays == null) {
-                        messagesByDays = new SparseArray<>();
-                        messagesByYearMounth.put(month, messagesByDays);
-                    }
-                    PeriodDay periodDay = new PeriodDay();
-                    MessageObject messageObject = new MessageObject(currentAccount, res.messages.get(i), false, false);
-                    periodDay.messageObject = messageObject;
-                    periodDay.date = (int) (calendar.getTimeInMillis() / 1000L);
-                    startOffset += res.periods.get(i).count;
-                    periodDay.startOffset = startOffset;
-                    int index = calendar.get(Calendar.DAY_OF_MONTH) - 1;
-                    if (messagesByDays.get(index, null) == null || !messagesByDays.get(index, null).hasImage) {
-                        messagesByDays.put(index, periodDay);
-                    }
-                    if (month < minMontYear || minMontYear == 0) {
-                        minMontYear = month;
-                    }
-                }
-
-                int maxDate = (int) (System.currentTimeMillis() / 1000L);
-                minDate = res.min_date;
-
-                for (int date = res.min_date; true; date += 86400) {
-                    calendar.setTimeInMillis(date * 1000L);
-                    calendar.set(Calendar.HOUR_OF_DAY, 0);
-                    calendar.set(Calendar.MINUTE, 0);
-                    calendar.set(Calendar.SECOND, 0);
-                    calendar.set(Calendar.MILLISECOND, 0);
-                    if (calendar.getTimeInMillis() / 1000L > maxDate) {
-                        break;
-                    }
-
-                    int month = calendar.get(Calendar.YEAR) * 100 + calendar.get(Calendar.MONTH);
-                    SparseArray<PeriodDay> messagesByDays = messagesByYearMounth.get(month);
-                    if (messagesByDays == null) {
-                        messagesByDays = new SparseArray<>();
-                        messagesByYearMounth.put(month, messagesByDays);
-                    }
-                    int index = calendar.get(Calendar.DAY_OF_MONTH) - 1;
-                    if (messagesByDays.get(index, null) == null) {
-                        PeriodDay periodDay = new PeriodDay();
-                        periodDay.hasImage = false;
-                        periodDay.date = (int) (calendar.getTimeInMillis() / 1000L);
-                        messagesByDays.put(index, periodDay);
-                    }
-                }
-
-                loading = false;
-                if (!res.messages.isEmpty()) {
-                    lastId = res.messages.get(res.messages.size() - 1).id;
-                    endReached = false;
-                    checkLoadNext();
-                } else {
-                    endReached = true;
-                }
-                if (isOpened) {
-                    checkEnterItems = true;
-                }
-                listView.invalidate();
-                int newMonthCount = (int) (((calendar.getTimeInMillis() / 1000) - res.min_date) / 2629800) + 1;
-                adapter.notifyItemRangeChanged(0, monthCount);
-                if (newMonthCount > monthCount) {
-                    adapter.notifyItemRangeInserted(monthCount + 1, newMonthCount);
-                    monthCount = newMonthCount;
-                }
-                if (endReached) {
-                    resumeDelayedFragmentAnimation();
-                }
+                onLoaded((TLRPC.TL_messages_searchResultsCalendar) response);
             }
         }));
+    }
+
+    private void onLoaded(TLRPC.TL_messages_searchResultsCalendar res) {
+        Calendar calendar = Calendar.getInstance();
+        for (int i = 0; i < res.periods.size(); i++) {
+            TLRPC.TL_searchResultsCalendarPeriod period = res.periods.get(i);
+            calendar.setTimeInMillis(period.date * 1000L);
+            int month = calendar.get(Calendar.YEAR) * 100 + calendar.get(Calendar.MONTH);
+            SparseArray<PeriodDay> messagesByDays = messagesByYearMounth.get(month);
+            if (messagesByDays == null) {
+                messagesByDays = new SparseArray<>();
+                messagesByYearMounth.put(month, messagesByDays);
+            }
+            PeriodDay periodDay = new PeriodDay();
+            MessageObject messageObject = new MessageObject(currentAccount, res.messages.get(i), false, false);
+            periodDay.messageObject = messageObject;
+            periodDay.date = (int) (calendar.getTimeInMillis() / 1000L);
+            startOffset += res.periods.get(i).count;
+            periodDay.startOffset = startOffset;
+            int index = calendar.get(Calendar.DAY_OF_MONTH) - 1;
+            if (messagesByDays.get(index, null) == null || !messagesByDays.get(index, null).hasImage) {
+                messagesByDays.put(index, periodDay);
+            }
+            if (month < minMontYear || minMontYear == 0) {
+                minMontYear = month;
+            }
+        }
+
+        int maxDate = (int) (System.currentTimeMillis() / 1000L);
+        minDate = res.min_date;
+
+        for (int date = res.min_date; true; date += 86400) {
+            calendar.setTimeInMillis(date * 1000L);
+            calendar.set(Calendar.HOUR_OF_DAY, 0);
+            calendar.set(Calendar.MINUTE, 0);
+            calendar.set(Calendar.SECOND, 0);
+            calendar.set(Calendar.MILLISECOND, 0);
+            if (calendar.getTimeInMillis() / 1000L > maxDate) {
+                break;
+            }
+
+            int month = calendar.get(Calendar.YEAR) * 100 + calendar.get(Calendar.MONTH);
+            SparseArray<PeriodDay> messagesByDays = messagesByYearMounth.get(month);
+            if (messagesByDays == null) {
+                messagesByDays = new SparseArray<>();
+                messagesByYearMounth.put(month, messagesByDays);
+            }
+            int index = calendar.get(Calendar.DAY_OF_MONTH) - 1;
+            if (messagesByDays.get(index, null) == null) {
+                PeriodDay periodDay = new PeriodDay();
+                periodDay.hasImage = false;
+                periodDay.date = (int) (calendar.getTimeInMillis() / 1000L);
+                messagesByDays.put(index, periodDay);
+            }
+        }
+
+        loading = false;
+        if (!res.messages.isEmpty()) {
+            lastId = res.messages.get(res.messages.size() - 1).id;
+            endReached = false;
+            checkLoadNext();
+        } else {
+            endReached = true;
+        }
+        if (isOpened) {
+            checkEnterItems = true;
+        }
+        listView.invalidate();
+        int newMonthCount = (int) (((calendar.getTimeInMillis() / 1000) - res.min_date) / 2629800) + 1;
+        adapter.notifyItemRangeChanged(0, monthCount);
+        if (newMonthCount > monthCount) {
+            adapter.notifyItemRangeInserted(monthCount + 1, newMonthCount);
+            monthCount = newMonthCount;
+        }
+        if (endReached) {
+            resumeDelayedFragmentAnimation();
+        }
     }
 
     private void checkLoadNext() {

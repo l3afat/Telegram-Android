@@ -26,6 +26,7 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.DialogObject;
+import org.telegram.messenger.FeedController;
 import org.telegram.messenger.FileLoader;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.ImageLocation;
@@ -361,8 +362,12 @@ public class ProfileGalleryView extends CircularViewPager implements Notificatio
         NotificationCenter.getInstance(currentAccount).addWeakObserver(this, NotificationCenter.reloadDialogPhotos);
         NotificationCenter.getInstance(currentAccount).addWeakObserver(this, NotificationCenter.dialogPhotosUpdate);
 
-        dialogPhotos = MessagesController.getInstance(currentAccount).getDialogPhotos(dialogId);
-        dialogPhotos.loadCache();
+        if (FeedController.isThemeDialog(dialogId)) {
+            dialogPhotos = null; // a theme of the feed has only its photo
+        } else {
+            dialogPhotos = MessagesController.getInstance(currentAccount).getDialogPhotos(dialogId);
+            dialogPhotos.loadCache();
+        }
     }
 
     @Override
@@ -585,6 +590,10 @@ public class ProfileGalleryView extends CircularViewPager implements Notificatio
     public boolean initIfEmpty(VectorAvatarThumbDrawable vectorAvatar, ImageLocation imageLocation, ImageLocation thumbLocation, boolean reload) {
         if (imageLocation == null || thumbLocation == null || settingMainPhoto != 0) {
             return false;
+        }
+        if (FeedController.isThemeDialog(dialogId) && prevImageLocation != null && prevImageLocation.location.local_id != imageLocation.location.local_id) {
+            reset();
+            vectorAvatars.clear();
         }
         if (prevImageLocation == null || prevImageLocation.location.local_id != imageLocation.location.local_id) {
             if (!imagesLocations.isEmpty()) {
@@ -1367,8 +1376,12 @@ public class ProfileGalleryView extends CircularViewPager implements Notificatio
         forceResetPosition = true;
         reset();
         this.dialogId = dialogId;
-        dialogPhotos = MessagesController.getInstance(currentAccount).getDialogPhotos(dialogId);
-        dialogPhotos.loadCache();
+        if (FeedController.isThemeDialog(dialogId)) {
+            dialogPhotos = null; // a theme of the feed has only its photo
+        } else {
+            dialogPhotos = MessagesController.getInstance(currentAccount).getDialogPhotos(dialogId);
+            dialogPhotos.loadCache();
+        }
     }
 
     public long getDialogId() {

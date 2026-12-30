@@ -160,6 +160,7 @@ import org.telegram.ui.DialogsActivity;
 import org.telegram.ui.Gifts.ProfileGiftsContainer;
 import org.telegram.ui.LaunchActivity;
 import org.telegram.ui.LocationActivity;
+import org.telegram.ui.FeedMediaCalendar;
 import org.telegram.ui.FeedMediaSource;
 import org.telegram.ui.PhotoViewer;
 import org.telegram.ui.PremiumPreviewFragment;
@@ -1308,40 +1309,100 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
 
     private int photoViewerClassGuid;
 
+    /** The media have two more types, only the photos and only the videos. */
+    private int getFeedMediaType(int type) {
+        if (type == MEDIA_PHOTOVIDEO && sharedMediaData[type].filterType == FILTER_PHOTOS_ONLY) {
+            return MediaDataController.MEDIA_PHOTOS_ONLY;
+        } else if (type == MEDIA_PHOTOVIDEO && sharedMediaData[type].filterType == FILTER_VIDEOS_ONLY) {
+            return MediaDataController.MEDIA_VIDEOS_ONLY;
+        }
+        return type;
+    }
+
     private void loadFeedMedia(int type) {
         final SharedMediaData data = sharedMediaData[type];
         final int requestIndex = data.requestIndex;
-        int mediaType = type;
-        if (type == MEDIA_PHOTOVIDEO && data.filterType == FILTER_PHOTOS_ONLY) {
-            mediaType = MediaDataController.MEDIA_PHOTOS_ONLY;
-        } else if (type == MEDIA_PHOTOVIDEO && data.filterType == FILTER_VIDEOS_ONLY) {
-            mediaType = MediaDataController.MEDIA_VIDEOS_ONLY;
-        }
         data.loading = true;
-        getFeed().load(mediaType, (messages, ended) -> {
-            if (requestIndex != data.requestIndex) {
+        getFeed().load(getFeedMediaType(type), (messages, ended) -> onFeedMediaLoaded(type, requestIndex, messages, ended, false));
+        loadFeedCalendar(type);
+    }
+
+    private void onFeedMediaLoaded(int type, int requestIndex, ArrayList<MessageObject> messages, boolean ended, boolean fromStart) {
+        final SharedMediaData data = sharedMediaData[type];
+        if (requestIndex != data.requestIndex) {
+            return;
+        }
+        didReceivedNotification(NotificationCenter.mediaDidLoad, profileActivity.getCurrentAccount(), dialog_id, 0, messages, profileActivity.getClassGuid(), type, ended, fromStart, requestIndex);
+        if (type == MEDIA_PHOTOVIDEO && PhotoViewer.getInstance().isVisible()) {
+            PhotoViewer.getInstance().addFeedPhotos(messages, fromStart, data.startOffset, getFeedPhotosCount(), photoViewerClassGuid);
+        }
+        if (data.startReached && data.endReached[0]) {
+            updateFeedFastScroll(type);
+            getFeed().setMediaCount(getFeedMediaType(type), data.messages.size());
+            delegate.updateSelectedMediaTabText();
+        }
+    }
+
+    private int getFeedPhotosCount() {
+        final SharedMediaData data = sharedMediaData[0];
+        final int count = data.startOffset + data.messages.size();
+        return data.endReached[0] ? count : Math.max(count + 1, data.getTotalCount());
+    }
+
+    /** For the date slider, the calendar and the counters: they do not wait until all the media are loaded. */
+    private void loadFeedCalendar(int type) {
+        final SharedMediaData data = sharedMediaData[type];
+        if (data.feedCalendar != null || data.feedCalendarLoading) {
+            return;
+        }
+        data.feedCalendarLoading = true;
+        final int mediaType = getFeedMediaType(type);
+        getFeed().loadCalendar(mediaType, calendar -> {
+            if (mediaType != getFeedMediaType(type) || !data.feedCalendarLoading) {
                 return;
             }
-            didReceivedNotification(NotificationCenter.mediaDidLoad, profileActivity.getCurrentAccount(), dialog_id, 0, messages, profileActivity.getClassGuid(), type, ended, false, requestIndex);
-            if (type == MEDIA_PHOTOVIDEO && PhotoViewer.getInstance().isVisible()) {
-                for (int i = 0; i < messages.size(); i++) {
-                    PhotoViewer.getInstance().addPhoto(messages.get(i), photoViewerClassGuid);
-                }
+            data.feedCalendarLoading = false;
+            data.feedCalendar = calendar;
+            if (!data.startReached || !data.endReached[0]) {
+                setFeedPeriods(type);
             }
-            if (ended) {
-                updateFeedFastScroll(type);
-            }
+            delegate.updateSelectedMediaTabText();
         });
     }
 
-    /** The server knows the dates only of one chat: here they are taken from the media, when all of them are loaded. */
-    private void updateFeedFastScroll(int type) {
-        boolean supported = false;
+    private static boolean isFastScrollSupported(int type) {
         for (int supportedType : supportedFastScrollTypes) {
-            supported |= type == supportedType;
+            if (type == supportedType) {
+                return true;
+            }
         }
+        return false;
+    }
+
+    /** A period for every day with media, its id is the number of the day in the calendar. */
+    private void setFeedPeriods(int type) {
         final SharedMediaData data = sharedMediaData[type];
-        if (!supported || data.messages.isEmpty()) {
+        if (!isFastScrollSupported(type) || data.feedCalendar == null || data.feedCalendar.days.isEmpty()) {
+            return;
+        }
+        data.fastScrollPeriods.clear();
+        for (int i = 0; i < data.feedCalendar.days.size(); i++) {
+            final FeedMediaCalendar.Day day = data.feedCalendar.days.get(i);
+            final TLRPC.TL_searchResultPosition position = new TLRPC.TL_searchResultPosition();
+            position.date = day.date;
+            position.msg_id = i;
+            position.offset = day.startOffset + day.count - 1;
+            data.fastScrollPeriods.add(new Period(position));
+        }
+        data.setTotalCount(0, Math.max(data.feedCalendar.total, data.startOffset + data.messages.size()));
+        showFeedFastScroll(type);
+    }
+
+    /** All the media are loaded: the dates are taken from them, the filters of the feed can hide some of the counted ones. */
+    private void updateFeedFastScroll(int type) {
+        final SharedMediaData data = sharedMediaData[type];
+        data.setTotalCount(0, data.messages.size());
+        if (!isFastScrollSupported(type) || data.messages.isEmpty()) {
             return;
         }
         data.fastScrollPeriods.clear();
@@ -1355,13 +1416,67 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
                 data.fastScrollPeriods.add(new Period(position));
             }
         }
-        data.fastScrollDataLoaded = true;
+        showFeedFastScroll(type);
+    }
+
+    private void showFeedFastScroll(int type) {
+        sharedMediaData[type].fastScrollDataLoaded = true;
         for (MediaPage page : mediaPages) {
             if (page != null && page.selectedType == type) {
                 page.fastScrollEnabled = true;
                 updateFastScrollVisibility(page, true);
+                if (page.listView.getAdapter() != null) {
+                    page.listView.getAdapter().notifyDataSetChanged();
+                }
             }
         }
+    }
+
+    private void jumpToFeedDay(int type, int day, boolean scrollToPosition) {
+        final SharedMediaData data = sharedMediaData[type];
+        if (data.feedCalendar == null || day < 0 || day >= data.feedCalendar.days.size()) {
+            return;
+        }
+        data.requestIndex++;
+        data.messages.clear();
+        data.messagesDict[0].clear();
+        data.sections.clear();
+        data.sectionArrays.clear();
+        data.setEndReached(0, false);
+        data.startReached = day == 0;
+        data.startOffset = data.feedCalendar.days.get(day).startOffset;
+        data.loadingAfterFastScroll = true;
+        setFeedPeriods(type);
+        data.endLoadingStubs = Math.max(0, data.getTotalCount() - data.startOffset - 1);
+        getFeed().jump(getFeedMediaType(type), day);
+        loadFeedMedia(type);
+        final MediaPage page = getMediaPage(type);
+        if (page != null) {
+            if (page.listView.getAdapter() != null) {
+                page.listView.getAdapter().notifyDataSetChanged();
+            }
+            if (scrollToPosition) {
+                page.layoutManager.scrollToPositionWithOffset(Math.min(data.getTotalCount() - 1, data.startOffset), 0);
+            }
+        }
+    }
+
+    @Nullable
+    private static Period findPeriod(ArrayList<Period> periods, int position) {
+        for (int i = 0; i < periods.size(); i++) {
+            if (position <= periods.get(i).startOffset) {
+                return periods.get(i);
+            }
+        }
+        return periods.isEmpty() ? null : periods.get(periods.size() - 1);
+    }
+
+    /** Not when its day is the one that is being loaded: then the rest of the day is loaded page by page. */
+    private boolean canJumpInFeed(int type, int position) {
+        final SharedMediaData data = sharedMediaData[type];
+        final Period period = findPeriod(data.fastScrollPeriods, position);
+        return !(data.startReached && data.endReached[0]) && period != null && data.feedCalendar != null &&
+            period.maxId >= 0 && period.maxId < data.feedCalendar.days.size() && data.feedCalendar.days.get(period.maxId).startOffset != data.startOffset;
     }
 
     private void clearFeedMedia(int type) {
@@ -1380,6 +1495,8 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
         data.endLoadingStubs = 0;
         data.loading = false;
         data.loadingAfterFastScroll = false;
+        data.feedCalendar = null;
+        data.feedCalendarLoading = false;
         getFeed().reset(type);
     }
 
@@ -1454,7 +1571,7 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
             if (getFeed() == null || mediaPages[0].selectedType != TAB_PHOTOVIDEO) {
                 return super.getTotalImageCount();
             }
-            return sharedMediaData[0].messages.size() + (sharedMediaData[0].endReached[0] ? 0 : 1);
+            return getFeedPhotosCount();
         }
 
         @Override
@@ -1464,6 +1581,17 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
             }
             if (mediaPages[0].selectedType == TAB_PHOTOVIDEO && !sharedMediaData[0].loading && !sharedMediaData[0].endReached[0]) {
                 loadFeedMedia(0);
+            }
+            return true;
+        }
+
+        @Override
+        public boolean loadNewer() {
+            if (getFeed() == null) {
+                return super.loadNewer();
+            }
+            if (mediaPages[0].selectedType == TAB_PHOTOVIDEO && !sharedMediaData[0].loading && !sharedMediaData[0].startReached) {
+                loadFromStart(0);
             }
             return true;
         }
@@ -1614,6 +1742,9 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
         private int startOffset;
         private int endLoadingStubs;
         public boolean loadingAfterFastScroll;
+        /** Only of a feed's theme: the days of the media. */
+        private FeedMediaCalendar feedCalendar;
+        private boolean feedCalendarLoading;
         public int requestIndex;
 
         public int filterType = FILTER_PHOTOS_AND_VIDEOS;
@@ -2492,7 +2623,7 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
             saveItem.setScaleX(0.4f);
             saveItem.setScaleY(0.4f);
         }
-        if (profileActivity instanceof ProfileActivity) {
+        if (profileActivity instanceof ProfileActivity && getFeed() == null) {
 
             giftsContainer = new ProfileGiftsContainer(profileActivity, context, profileActivity.getCurrentAccount(), ((ProfileActivity) profileActivity).getDialogId(), resourcesProvider, iBlur3FactoryLiquidGlass) {
                 @Override
@@ -3983,13 +4114,20 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
     }
 
     public void showMediaCalendar(int page, boolean fromFastScroll) {
-        if (getFeed() != null) {
-            return; // the calendar is only of one chat
-        }
         if (fromFastScroll && SharedMediaLayout.this.getY() != 0 && viewType == VIEW_TYPE_PROFILE_ACTIVITY) {
             return;
         }
         if (fromFastScroll && (isAnyStoryPageType(page)) && getStoriesCount(page) <= 0) {
+            return;
+        }
+        if (getFeed() != null && !isAnyStoryPageType(page) && sharedMediaData[0].feedCalendar == null) {
+            // the button is there before the days are known
+            loadFeedCalendar(0);
+            getFeed().loadCalendar(getFeedMediaType(0), calendar -> {
+                if (sharedMediaData[0].feedCalendar != null) {
+                    showMediaCalendar(page, fromFastScroll);
+                }
+            });
             return;
         }
         Bundle bundle = new Bundle();
@@ -4010,7 +4148,7 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
                                 break;
                             }
                         }
-                        if (period == null) {
+                        if (period == null && !periods.isEmpty()) {
                             period = periods.get(periods.size() - 1);
                         }
                     }
@@ -4028,18 +4166,32 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
             bundle.putInt("type", CalendarActivity.TYPE_MEDIA_CALENDAR);
         }
         CalendarActivity calendarActivity = new CalendarActivity(bundle, sharedMediaData[0].filterType, date);
+        if (getFeed() != null) {
+            if (isAnyStoryPageType(page)) {
+                calendarActivity.setThemeStories(getFeed().getStories());
+            } else {
+                calendarActivity.setThemeCalendar(sharedMediaData[0].feedCalendar);
+            }
+        }
         calendarActivity.setCallback(new CalendarActivity.Callback() {
             @Override
             public void onDateSelected(int messageId, int startOffset) {
                 int index = -1;
+                final FeedMediaCalendar feedCalendar = getFeed() != null ? sharedMediaData[0].feedCalendar : null;
+                final int feedDay = feedCalendar != null ? feedCalendar.getServerResultDay(startOffset) : -1;
+                if (getFeed() != null && feedDay < 0) {
+                    return;
+                }
                 for (int i = 0; i < sharedMediaData[0].messages.size(); i++) {
-                    if (sharedMediaData[0].messages.get(i).getId() == messageId) {
+                    if (sharedMediaData[0].messages.get(i).getId() == messageId && (feedDay < 0 || sharedMediaData[0].messages.get(i).getDialogId() == MessageObject.getDialogId(feedCalendar.days.get(feedDay).message))) {
                         index = i;
                     }
                 }
                 MediaPage mediaPage = getMediaPage(0);
                 if (index >= 0 && mediaPage != null) {
-                    mediaPage.layoutManager.scrollToPositionWithOffset(index, 0);
+                    mediaPage.layoutManager.scrollToPositionWithOffset(feedDay >= 0 ? photoVideoAdapter.getPositionForIndex(index) : index, 0);
+                } else if (feedDay >= 0) {
+                    jumpToFeedDay(0, feedDay, true);
                 } else {
                     jumpToDate(0, messageId, startOffset, true);
                 }
@@ -4816,7 +4968,7 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
                 if (jumpToTreshold < sharedMediaData[type].fastScrollPeriods.get(1).startOffset) {
                     jumpToTreshold = sharedMediaData[type].fastScrollPeriods.get(1).startOffset;
                 }
-                if ((firstVisibleItem > totalItemCount && firstVisibleItem - totalItemCount > jumpToTreshold) || ((firstVisibleItem + visibleItemCount) < sharedMediaData[type].startOffset && sharedMediaData[0].startOffset - (firstVisibleItem + visibleItemCount) > jumpToTreshold)) {
+                if (((firstVisibleItem > totalItemCount && firstVisibleItem - totalItemCount > jumpToTreshold) || ((firstVisibleItem + visibleItemCount) < sharedMediaData[type].startOffset && sharedMediaData[0].startOffset - (firstVisibleItem + visibleItemCount) > jumpToTreshold)) && (getFeed() == null || canJumpInFeed(type, firstVisibleItem))) {
                     AndroidUtilities.runOnUIThread(jumpToRunnable = () -> {
                         findPeriodAndJumpToDate(type, recyclerView, false);
                         jumpToRunnable = null;
@@ -4930,6 +5082,17 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
     }
 
     private void loadFromStart(int selectedType) {
+        if (getFeed() != null) {
+            final SharedMediaData data = sharedMediaData[selectedType];
+            if (data.startReached) {
+                data.loadingAfterFastScroll = false; // there is nothing to load
+                return;
+            }
+            final int requestIndex = data.requestIndex;
+            data.loading = true;
+            getFeed().loadNewer(getFeedMediaType(selectedType), (messages, startReached) -> onFeedMediaLoaded(selectedType, requestIndex, messages, startReached, true));
+            return;
+        }
         int type;
         if (selectedType == 0) {
             type = MEDIA_PHOTOVIDEO;
@@ -8463,6 +8626,10 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
 
         @Override
         public void getPositionForScrollProgress(RecyclerListView listView, float progress, int[] position) {
+            if (listView.getChildCount() == 0) {
+                position[0] = position[1] = 0;
+                return;
+            }
             int viewHeight = listView.getChildAt(0).getMeasuredHeight();
             int totalHeight = (int) getTotalItemsCount() * viewHeight;
             int listViewHeight = listView.getMeasuredHeight() - listView.getPaddingTop();
@@ -8787,6 +8954,10 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
 
         @Override
         public void getPositionForScrollProgress(RecyclerListView listView, float progress, int[] position) {
+            if (listView.getChildCount() == 0) {
+                position[0] = position[1] = 0;
+                return;
+            }
             int viewHeight = listView.getChildAt(0).getMeasuredHeight();
             int columnsCount;
             if (storyAlbums_getTabTypeByStoriesSupportingAdapter(this) != -1 || this == animationSupportingPhotoVideoAdapter) {
@@ -8889,25 +9060,18 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
     }
 
     private void findPeriodAndJumpToDate(int type, RecyclerListView listView, boolean scrollToPosition) {
-        ArrayList<Period> periods = sharedMediaData[type].fastScrollPeriods;
-        Period period = null;
         int position = ((LinearLayoutManager) listView.getLayoutManager()).findFirstVisibleItemPosition();
-        if (position >= 0) {
-            if (periods != null) {
-                for (int i = 0; i < periods.size(); i++) {
-                    if (position <= periods.get(i).startOffset) {
-                        period = periods.get(i);
-                        break;
-                    }
-                }
-                if (period == null) {
-                    period = periods.get(periods.size() - 1);
-                }
-            }
-            if (period != null) {
-                jumpToDate(type, period.maxId, period.startOffset + 1, scrollToPosition);
-                return;
-            }
+        if (position < 0) {
+            return;
+        }
+        final Period period = findPeriod(sharedMediaData[type].fastScrollPeriods, position);
+        if (period == null) {
+            return;
+        }
+        if (getFeed() == null) {
+            jumpToDate(type, period.maxId, period.startOffset + 1, scrollToPosition);
+        } else if (canJumpInFeed(type, position)) {
+            jumpToFeedDay(type, period.maxId, scrollToPosition);
         }
     }
 
@@ -11062,7 +11226,7 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
                 MessageObject messageObject = storiesList.messageObjects.get(position);
                 cell.isStoryPinned = messageObject != null && storiesList.isPinned(messageObject.getId());
                 cell.setReorder(isBot() || cell.isStoryPinned);
-                cell.isSearchingHashtag = isSearchingStories() || getFeed() != null;
+                cell.isSearchingHashtag = isSearchingStories();
                 cell.setMessageObject(messageObject, columnsCount());
                 if (isActionModeShowed && messageObject != null) {
                     cell.setChecked(selectedFiles[listOf(messageObject)].indexOfKey(keyOf(messageObject)) >= 0, true);
@@ -13449,9 +13613,7 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
         if (DialogObject.isEncryptedDialog(dialog_id) || user != null && user.bot) {
             return true;
         }
-        if (getFeed() == null) {
-            o.add(R.drawable.msg_calendar2, getString(R.string.Calendar), false, true, () -> showMediaCalendar(tab, false));
-        }
+        o.add(R.drawable.msg_calendar2, getString(R.string.Calendar), false, true, () -> showMediaCalendar(tab, false));
         if (info != null && !isStoriesView()) {
             final TLRPC.Chat chat = MessagesController.getInstance(currentAccount).getChat(info.id);
             if (chat != null && chat.admin_rights != null && chat.admin_rights.edit_stories) {

@@ -801,6 +801,11 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
     private PhotoViewer.PhotoViewerProvider provider = new PhotoViewer.EmptyPhotoViewerProvider() {
 
         @Override
+        public boolean canLoadMoreAvatars() {
+            return !isTheme();
+        }
+
+        @Override
         public PhotoViewer.PlaceProviderObject getPlaceForPhoto(MessageObject messageObject, TLRPC.FileLocation fileLocation, int index, boolean needPreview, boolean closing) {
             if (fileLocation == null) {
                 return null;
@@ -2515,6 +2520,49 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
         scrimBlur3Factory.setLinkedViewsRef(new ReferenceList<>());
     }
 
+    // the page of a feed's theme, see FeedThemeActivity
+
+    protected boolean isTheme() {
+        return false;
+    }
+
+    protected FeedMediaSource getThemeMedia() {
+        return null;
+    }
+
+    /** The name with its emoji for this view. */
+    protected CharSequence getThemeName(SimpleTextView textView) {
+        return null;
+    }
+
+    protected CharSequence getThemeStatus() {
+        return null;
+    }
+
+    protected void setThemeAvatar(AvatarDrawable drawable) {
+
+    }
+
+    protected boolean canEditTheme() {
+        return false;
+    }
+
+    protected void editTheme() {
+
+    }
+
+    protected void createThemeMenu(ActionBarMenuItem menu) {
+
+    }
+
+    protected boolean onThemeMenuClick(int id) {
+        return false;
+    }
+
+    protected int[] getMediaCounts() {
+        return sharedMediaPreloader.getLastMediaCount();
+    }
+
     @Override
     public boolean onFragmentCreate() {
         userId = arguments.getLong("user_id", 0);
@@ -2626,7 +2674,9 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
             if (chatInfo == null) {
                 chatInfo = getMessagesController().getChatFull(chatId);
             }
-            if (ChatObject.isChannel(currentChat)) {
+            if (isTheme()) {
+                chatInfo = null;
+            } else if (ChatObject.isChannel(currentChat)) {
                 getMessagesController().loadFullChat(chatId, classGuid, true);
             } else if (chatInfo == null) {
                 chatInfo = getMessagesStorage().loadChatInfo(chatId, false, null, false, false);
@@ -2990,6 +3040,14 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
             public void onItemClick(final int id) {
                 if (getParentActivity() == null) {
                     return;
+                }
+                if (isTheme()) {
+                    if (id == edit_channel) {
+                        editTheme();
+                        return;
+                    } else if (onThemeMenuClick(id)) {
+                        return;
+                    }
                 }
                 if (id == -1) {
                     if (sharedMediaLayout != null && sharedMediaLayout.scrollSlidingTextTabStrip != null && sharedMediaLayout.scrollSlidingTextTabStrip.isReordering()) {
@@ -4138,8 +4196,16 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
         } else if (users != null) {
             initialTab = SharedMediaLayout.TAB_GROUPUSERS;
         }
+        if (isTheme()) {
+            initialTab = SharedMediaLayout.TAB_PHOTOVIDEO;
+        }
         createHeaderBar(context);
-        sharedMediaLayout = new SharedMediaLayout(context, did, sharedMediaPreloader, userInfo != null ? userInfo.common_chats_count : 0, sortedUsers, chatInfo, userInfo, initialTab, initialStoryAlbum, this, this, SharedMediaLayout.VIEW_TYPE_PROFILE_ACTIVITY, contentResourcesProvider, getBaseSimpleGlass().factory) {
+        sharedMediaLayout = new SharedMediaLayout(context, isTheme() ? 0 : did, sharedMediaPreloader, userInfo != null ? userInfo.common_chats_count : 0, sortedUsers, chatInfo, userInfo, initialTab, initialStoryAlbum, this, this, SharedMediaLayout.VIEW_TYPE_PROFILE_ACTIVITY, contentResourcesProvider, getBaseSimpleGlass().factory) {
+            @Override
+            protected FeedMediaSource getFeed() {
+                return getThemeMedia();
+            }
+
             @Override
             protected int processColor(int color) {
                 return dontApplyPeerColor(color, false);
@@ -4190,7 +4256,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
 
             @Override
             protected int getInitialTab() {
-                return TAB_STORIES;
+                return isTheme() ? TAB_PHOTOVIDEO : TAB_STORIES;
             }
 
             @Override
@@ -4289,7 +4355,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
         };
         sharedMediaLayout.setLayoutParams(new RecyclerView.LayoutParams(RecyclerView.LayoutParams.MATCH_PARENT, RecyclerView.LayoutParams.MATCH_PARENT));
 //        sharedMediaLayout.setBackgroundColor(getThemedColor(Theme.key_windowBackgroundWhite));
-        if (userId == 0 || imageUpdater == null || myProfile) {
+        if (!isTheme() && (userId == 0 || imageUpdater == null || myProfile)) {
             musicView = new ProfileMusicView(context, resourcesProvider);
             balanceView = new ProfileBalanceView(context, resourcesProvider);
             musicView.setTrailingView(balanceView);
@@ -4961,6 +5027,10 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                 fragment.setInfo(chatInfo);
                 presentFragment(fragment);
             } else if (position == settingsRow) {
+                if (isTheme()) {
+                    editTheme();
+                    return;
+                }
                 editItem.performClick();
             } else if (position == botStarsBalanceRow) {
                 presentFragment(new BotStarsActivity(BotStarsActivity.TYPE_STARS, userId));
@@ -6740,7 +6810,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
         return getActionsExtraHeight(true);
     }
     private int getActionsExtraHeight(boolean withPills) {
-        if (userId != 0 && imageUpdater != null && !myProfile)
+        if (isTheme() || userId != 0 && imageUpdater != null && !myProfile)
             return 0;
         return dp(74 + (withPills && (hasMusic || hasBalance) ? 25 : 0));
     }
@@ -8982,7 +9052,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
     /** The counter of the media in the closest tab: the status while the media fill the screen. */
     private CharSequence mediaCounterText;
 
-    private void setMediaCounterText(CharSequence text) {
+    void setMediaCounterText(CharSequence text) {
         mediaCounterText = text;
         updateOnlineText(true);
     }
@@ -8992,7 +9062,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
             return;
         }
         int id = sharedMediaLayout.getClosestTab();
-        int[] mediaCount = sharedMediaPreloader.getLastMediaCount();
+        int[] mediaCount = getMediaCounts();
         if (id == SharedMediaLayout.TAB_PHOTOVIDEO) {
             if (mediaCount[MediaDataController.MEDIA_VIDEOS_ONLY] <= 0 && mediaCount[MediaDataController.MEDIA_PHOTOS_ONLY] <= 0) {
                 if (mediaCount[MediaDataController.MEDIA_PHOTOVIDEO] <= 0) {
@@ -11906,6 +11976,16 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
             if (hasMedia) {
                 sharedMediaRow = rowCount++;
             }
+        } else if (isTheme()) {
+            if (emptyRow < 0 && emptyRow2 < 0) {
+                emptyRow2 = rowCount++;
+            }
+            settingsRow = rowCount++;
+            infoSectionRow = rowCount++;
+            if (sharedMediaLayout != null) {
+                sharedMediaLayout.updateAdapters();
+            }
+            sharedMediaRow = rowCount++;
         } else if (chatId != 0) {
             if (chatInfo != null && (!TextUtils.isEmpty(chatInfo.about) || chatInfo.location instanceof TLRPC.TL_channelLocation) || ChatObject.isPublic(currentChat)) {
                 if (emptyRow < 0 && emptyRow2 < 0) {
@@ -12310,7 +12390,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
 
     private MessagesController.PeerColor peerColor;
 
-    private void updateProfileData(boolean reload) {
+    void updateProfileData(boolean reload) {
         if (avatarContainer == null || nameTextView == null || getParentActivity() == null) {
             return;
         }
@@ -12700,6 +12780,9 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                     }
                 }
             }
+            if (isTheme()) {
+                statusString = profileStatusString = getThemeStatus();
+            }
             if (copyFromChatActivity) {
                 ChatActivity chatActivity = (ChatActivity) prevFragment;
                 if (chatActivity.avatarContainer.getSubtitleTextView() instanceof SimpleTextView) {
@@ -12714,7 +12797,9 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
             boolean changed = false;
             {
                 CharSequence title = null;
-                if (isTopic) {
+                if (isTheme()) {
+                    title = getThemeName(nameTextView);
+                } else if (isTopic) {
                     title = topic == null ? "" : topic.title;
                 } else if (ChatObject.isMonoForum(chat)) {
                     title = getString(R.string.ChatMessageSuggestions);
@@ -12723,14 +12808,17 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                 }
                 if (title != null) {
                     try {
-                        title = Emoji.replaceEmoji(title, nameTextView.getPaint().getFontMetricsInt(), false);
+                        title = isTheme() ? title : Emoji.replaceEmoji(title, nameTextView.getPaint().getFontMetricsInt(), false);
                     } catch (Exception ignore) {
                     }
                     if (nameTextView.setText(title)) {
                         changed = true;
                     }
                     if (simpleActionBar != null) {
-                        simpleActionBar.setTitle(title);
+                        simpleActionBar.setTitle(isTheme() && simpleActionBar.getTitleTextView() == null ? chat.title : title);
+                        if (isTheme()) {
+                            simpleActionBar.setTitle(getThemeName(simpleActionBar.getTitleTextView()));
+                        }
                     }
                 }
                 nameTextView.setLeftDrawableOutside(false);
@@ -12811,7 +12899,11 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                 thumbLocation = ImageLocation.getForUserOrChat(currentAccount, channel, ImageLocation.TYPE_SMALL);
                 videoLocation = avatarsViewPager.getCurrentVideoLocation(thumbLocation, imageLocation);
             } else {
-                avatarDrawable.setInfo(currentAccount, chat);
+                if (isTheme()) {
+                    setThemeAvatar(avatarDrawable);
+                } else {
+                    avatarDrawable.setInfo(currentAccount, chat);
+                }
                 imageLocation = ImageLocation.getForUserOrChat(currentAccount, chat, ImageLocation.TYPE_BIG);
                 thumbLocation = ImageLocation.getForUserOrChat(currentAccount, chat, ImageLocation.TYPE_SMALL);
                 if (avatarsViewPager != null) {
@@ -12837,7 +12929,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
             if (avatarBig == null && !isTopic) {
                 avatarImage.setImage(videoLocation, filter, thumbLocation, "50_50", avatarDrawable, chat);
             }
-            if (imageLocation != null && (prevLoadedImageLocation == null || imageLocation.photoId != prevLoadedImageLocation.photoId)) {
+            if (imageLocation != null && !isTheme() && (prevLoadedImageLocation == null || imageLocation.photoId != prevLoadedImageLocation.photoId)) {
                 prevLoadedImageLocation = imageLocation;
                 getFileLoader().loadFile(imageLocation, chat, null, FileLoader.PRIORITY_LOW, 1);
             }
@@ -12996,7 +13088,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
         return color;
     }
 
-    private void createActionBarMenu(boolean animated) {
+    void createActionBarMenu(boolean animated) {
         if (actionBar == null || otherItem == null) {
             return;
         }
@@ -13128,6 +13220,9 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                     otherItem.addSubItem(add_shortcut, R.drawable.msg_home, LocaleController.getString(R.string.AddShortcut));
                 }
             }
+        } else if (isTheme()) {
+            editItemVisible = canEditTheme();
+            createThemeMenu(otherItem);
         } else if (chatId != 0) {
             TLRPC.Chat chat = getMessagesController().getChat(chatId);
             hasVoiceChatItem = false;
@@ -14628,7 +14723,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                             textCell.setTextAndIcon(LocaleController.getString(R.string.ChannelAdministrators), R.drawable.msg_admins, position != membersSectionRow - 1);
                         }
                     } else if (position == settingsRow) {
-                        textCell.setTextAndIcon(LocaleController.getString(R.string.ChannelAdminSettings), R.drawable.msg_customize, position != membersSectionRow - 1);
+                        textCell.setTextAndIcon(LocaleController.getString(isTheme() ? R.string.FeedThemeSettings : R.string.ChannelAdminSettings), R.drawable.msg_customize, position != membersSectionRow - 1);
                     } else if (position == channelBalanceRow) {
                         final TL_stars.StarsAmount stars_balance = BotStarsController.getInstance(currentAccount).getBotStarsBalance(-chatId);
                         final long ton_balance = BotStarsController.getInstance(currentAccount).getTONBalance(-chatId);

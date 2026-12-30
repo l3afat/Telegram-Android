@@ -19,6 +19,18 @@ public interface FeedMediaSource {
     /** The next {@link #load} starts from the newest again. */
     void reset(int type);
 
+    /** The next {@link #load} starts from this day of the calendar. */
+    void jump(int type, int day);
+
+    /** After {@link #jump}: the media that are newer than all the loaded ones, new ones first, and whether they are the newest. */
+    void loadNewer(int type, Utilities.Callback2<ArrayList<MessageObject>, Boolean> onLoaded);
+
+    /** The answer always comes later, not from this call. */
+    void loadCalendar(int type, Utilities.Callback<FeedMediaCalendar> onLoaded);
+
+    /** All the media are loaded, so their number is known exactly. */
+    void setMediaCount(int type, int count);
+
     void search(int type, String query, Utilities.Callback<ArrayList<MessageObject>> onFound);
 
     /** Whether the theme shows this new post; prepares it for the lists. */

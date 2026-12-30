@@ -499,6 +499,42 @@ public class FeedController extends BaseController implements NotificationCenter
         return name != null ? new File(getPhotosDir(), name) : null;
     }
 
+    private static final long THEME_CHAT_ID = 3_000_000_000_000L;
+
+    /** The page of a theme is the profile of a made-up channel, it is only in the memory. The ids of the real ones are smaller. */
+    public static long getThemeChatId(int folderId) {
+        return THEME_CHAT_ID + folderId;
+    }
+
+    public static boolean isThemeDialog(long dialogId) {
+        return -dialogId >= THEME_CHAT_ID && !DialogObject.isEncryptedDialog(dialogId);
+    }
+
+    /** The photo as the ones of the chats: the file is where the loader looks for them. */
+    public TLRPC.ChatPhoto getFolderChatPhoto(int folderId) {
+        final File photo = getFolderPhoto(folderId);
+        if (photo == null || !photo.exists()) {
+            return new TLRPC.TL_chatPhotoEmpty();
+        }
+        final TLRPC.TL_fileLocationToBeDeprecated location = new TLRPC.TL_fileLocationToBeDeprecated();
+        location.dc_id = Integer.MIN_VALUE;
+        location.volume_id = Integer.MIN_VALUE;
+        location.local_id = -1 - 0x40000000 - (photo.getName().hashCode() & 0x3fffffff);
+        final File file = new File(FileLoader.getDirectory(FileLoader.MEDIA_DIR_CACHE), location.volume_id + "_" + location.local_id + ".jpg");
+        if (file.length() != photo.length()) {
+            try {
+                AndroidUtilities.copyFile(photo, file);
+            } catch (Exception e) {
+                FileLog.e(e);
+            }
+        }
+        final TLRPC.TL_chatPhoto chatPhoto = new TLRPC.TL_chatPhoto();
+        chatPhoto.photo_big = location;
+        chatPhoto.photo_small = location;
+        chatPhoto.photo_id = location.local_id;
+        return chatPhoto;
+    }
+
     /** Keeps a copy of the picture as the photo of the folder; without a picture the folder has no photo. Followed by {@link #saveFolder}. */
     public void setFolderPhoto(int folderId, @Nullable File picture) {
         deletePhoto(folderId);

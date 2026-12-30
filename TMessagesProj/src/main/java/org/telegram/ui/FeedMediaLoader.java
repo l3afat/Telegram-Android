@@ -27,7 +27,7 @@ public class FeedMediaLoader extends BaseController {
     private static final int CHANNEL_PAGE = 50;
     private static final int GLOBAL_PAGE = 100;
     /** 25.12.2026, the first version with the feed: there are no older posts in it. */
-    private static final int FEED_START_DATE = 1798138800;
+    static final int FEED_START_DATE = 1798138800;
 
     public interface OnLoaded {
         void onLoaded(ArrayList<TLRPC.Message> messages, boolean ended);
@@ -51,6 +51,8 @@ public class FeedMediaLoader extends BaseController {
     private final int folderId;
     private final TLRPC.MessagesFilter filter;
     private final String query;
+    private final int minDate;
+    private final int maxDate;
     private final int classGuid = ConnectionsManager.generateClassGuid();
     private final ArrayList<Source> sources = new ArrayList<>();
     private final HashSet<Long> channels = new HashSet<>();
@@ -62,7 +64,14 @@ public class FeedMediaLoader extends BaseController {
 
     /** @param query what to search for in them, empty for all of them */
     public FeedMediaLoader(int account, int folderId, TLRPC.MessagesFilter filter, String query) {
+        this(account, folderId, filter, query, 0, 0);
+    }
+
+    /** @param maxDate both dates are included, 0: without this limit */
+    public FeedMediaLoader(int account, int folderId, TLRPC.MessagesFilter filter, String query, int minDate, int maxDate) {
         super(account);
+        this.minDate = minDate;
+        this.maxDate = maxDate;
         this.folderId = folderId;
         this.filter = filter;
         this.query = query;
@@ -236,7 +245,10 @@ public class FeedMediaLoader extends BaseController {
             req.broadcasts_only = true;
             req.q = query;
             req.filter = filter;
-            req.min_date = FEED_START_DATE;
+            req.min_date = Math.max(FEED_START_DATE, minDate - 1);
+            if (maxDate != 0) {
+                req.max_date = maxDate + 1;
+            }
             req.offset_rate = source.offsetRate;
             req.offset_id = source.offsetId;
             req.offset_peer = source.offsetDialogId == 0 ? new TLRPC.TL_inputPeerEmpty() : getMessagesController().getInputPeer(source.offsetDialogId);
@@ -250,6 +262,12 @@ public class FeedMediaLoader extends BaseController {
             req.limit = limit;
             req.offset_id = source.offsetId;
             req.min_id = feed.getBoundary(source.dialogId);
+            if (minDate != 0) {
+                req.min_date = minDate - 1;
+            }
+            if (maxDate != 0) {
+                req.max_date = maxDate + 1;
+            }
             request = req;
         }
         source.requestId = getConnectionsManager().sendRequest(request, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
@@ -290,6 +308,9 @@ public class FeedMediaLoader extends BaseController {
             final TLRPC.Message message = messages.get(i);
             final long dialogId = MessageObject.getDialogId(message);
             if (message instanceof TLRPC.TL_messageService || message instanceof TLRPC.TL_messageEmpty || !feed.isPostVisible(folderId, dialogId, message.id)) {
+                continue;
+            }
+            if (minDate != 0 && message.date < minDate || maxDate != 0 && message.date > maxDate) {
                 continue;
             }
             if (folderId != FeedRecommendations.FOLDER_ID && !channels.contains(dialogId)) {
