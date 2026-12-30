@@ -43,6 +43,11 @@ public abstract class ViewPagerActivity extends BaseFragment {
     abstract protected BaseFragment createBaseFragmentAt(int position);
 
 
+    /** Before the view is created, otherwise the pager is to be scrolled. */
+    protected void setInitialPosition(int position) {
+        initialFragmentPosition = position;
+    }
+
     protected void onViewPagerScrollEnd() {
 
     }

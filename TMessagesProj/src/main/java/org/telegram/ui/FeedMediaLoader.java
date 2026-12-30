@@ -3,7 +3,9 @@ package org.telegram.ui;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.BaseController;
 import org.telegram.messenger.FeedController;
+import org.telegram.messenger.FeedFilters;
 import org.telegram.messenger.FeedRecommendations;
+import org.telegram.messenger.FileLoader;
 import org.telegram.messenger.MessageObject;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.TLObject;
@@ -48,6 +50,7 @@ public class FeedMediaLoader extends BaseController {
 
     private final int folderId;
     private final TLRPC.MessagesFilter filter;
+    private final String query;
     private final int classGuid = ConnectionsManager.generateClassGuid();
     private final ArrayList<Source> sources = new ArrayList<>();
     private final HashSet<Long> channels = new HashSet<>();
@@ -57,10 +60,12 @@ public class FeedMediaLoader extends BaseController {
     private int target;
     private OnLoaded callback;
 
-    public FeedMediaLoader(int account, int folderId, TLRPC.MessagesFilter filter) {
+    /** @param query what to search for in them, empty for all of them */
+    public FeedMediaLoader(int account, int folderId, TLRPC.MessagesFilter filter, String query) {
         super(account);
         this.folderId = folderId;
         this.filter = filter;
+        this.query = query;
     }
 
     public void load(int count, OnLoaded onLoaded) {
@@ -90,7 +95,7 @@ public class FeedMediaLoader extends BaseController {
             source.ended = true;
             final ArrayList<TLRPC.Message> messages = new ArrayList<>();
             for (TLRPC.Message message : feed.getRecommendations().getMessages()) {
-                if (matches(message)) {
+                if (matches(message) && isFound(message)) {
                     messages.add(message);
                 }
             }
@@ -112,6 +117,39 @@ public class FeedMediaLoader extends BaseController {
         }
     }
 
+    /** Only for the posts that are on the device, the server searches itself. */
+    private boolean isFound(TLRPC.Message message) {
+        final String words = query.trim();
+        if (words.isEmpty()) {
+            return true;
+        }
+        final StringBuilder text = new StringBuilder();
+        if (message.message != null) {
+            text.append(message.message);
+        }
+        final TLRPC.MessageMedia media = MessageObject.getMedia(message);
+        if (media != null && media.document != null) {
+            text.append(' ').append(FileLoader.getDocumentFileName(media.document));
+            for (int i = 0; i < media.document.attributes.size(); i++) {
+                final TLRPC.DocumentAttribute attribute = media.document.attributes.get(i);
+                if (attribute instanceof TLRPC.TL_documentAttributeAudio) {
+                    text.append(' ').append(attribute.title).append(' ').append(attribute.performer);
+                }
+            }
+        }
+        final String normalized = FeedFilters.normalizeText(text.toString());
+        for (String word : FeedFilters.normalizeText(words).trim().split("\\s+")) {
+            if (!normalized.contains(word)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isVideo(TLRPC.Message message) {
+        return MessageObject.isVideoMessage(message) && !MessageObject.isRoundVideoMessage(message);
+    }
+
     private boolean matches(TLRPC.Message message) {
         if (filter instanceof TLRPC.TL_inputMessagesFilterUrl) {
             for (int i = 0; i < message.entities.size(); i++) {
@@ -122,7 +160,11 @@ public class FeedMediaLoader extends BaseController {
             }
             return false;
         } else if (filter instanceof TLRPC.TL_inputMessagesFilterPhotoVideo) {
-            return MessageObject.getMedia(message) instanceof TLRPC.TL_messageMediaPhoto || MessageObject.isVideoMessage(message) && !MessageObject.isRoundVideoMessage(message);
+            return MessageObject.getMedia(message) instanceof TLRPC.TL_messageMediaPhoto || isVideo(message);
+        } else if (filter instanceof TLRPC.TL_inputMessagesFilterPhotos) {
+            return MessageObject.getMedia(message) instanceof TLRPC.TL_messageMediaPhoto;
+        } else if (filter instanceof TLRPC.TL_inputMessagesFilterVideo) {
+            return isVideo(message);
         } else if (filter instanceof TLRPC.TL_inputMessagesFilterGif) {
             return isGif(message);
         } else if (filter instanceof TLRPC.TL_inputMessagesFilterMusic) {
@@ -192,7 +234,7 @@ public class FeedMediaLoader extends BaseController {
         if (source.dialogId == 0) {
             final TLRPC.TL_messages_searchGlobal req = new TLRPC.TL_messages_searchGlobal();
             req.broadcasts_only = true;
-            req.q = "";
+            req.q = query;
             req.filter = filter;
             req.min_date = FEED_START_DATE;
             req.offset_rate = source.offsetRate;
@@ -203,7 +245,7 @@ public class FeedMediaLoader extends BaseController {
         } else {
             final TLRPC.TL_messages_search req = new TLRPC.TL_messages_search();
             req.peer = getMessagesController().getInputPeer(source.dialogId);
-            req.q = "";
+            req.q = query;
             req.filter = filter;
             req.limit = limit;
             req.offset_id = source.offsetId;
@@ -262,13 +304,5 @@ public class FeedMediaLoader extends BaseController {
                 source.found.add(visible.get(i).messageOwner);
             }
         }
-    }
-
-    /** The answer of the server that a list of found messages waits for. */
-    static TLRPC.messages_Messages toResponse(ArrayList<TLRPC.Message> messages, int shown, boolean ended) {
-        final TLRPC.TL_messages_messages result = new TLRPC.TL_messages_messages();
-        result.messages.addAll(messages);
-        result.count = shown + messages.size() + (ended ? 0 : 1);
-        return result;
     }
 }

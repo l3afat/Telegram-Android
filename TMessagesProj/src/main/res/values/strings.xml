@@ -12237,8 +12237,7 @@
     <string name="FeedMediaPolls">Опросы</string>
     <string name="FeedFilterButtons">Скрывать посты с кнопками</string>
     <string name="FeedFilterButtonsInfo">Посты, под которыми автор добавил хотя бы одну кнопку, не попадут в ленту. Реакции и комментарии кнопками не считаются.</string>
-    <string name="ForwardShowNameAndText">Показать имя и текст</string>
-    <string name="ForwardHideText">Скрыть текст</string>
+    <string name="ForwardShowNameAndCaption">Показать имя и подпись</string>
     <string name="FeedThemes">Темы</string>
     <string name="FeedThemeSettings">Настройки темы</string>
     <string name="FeedThemeName">Название темы</string>
@@ -12250,7 +12249,6 @@
     <string name="FeedThemeDiscardNewAlert">Вы не закончили создание темы. Создать её сейчас?</string>
     <string name="FeedThemeDiscardAlert">Вы изменили эту тему. Применить изменения?</string>
     <string name="FeedSettings">Настройки ленты</string>
-    <string name="FeedThemeStories">Истории</string>
     <string name="FeedMainTheme">Главная тема</string>
     <string name="FeedMainThemeInfo">Главная тема открывается первой.</string>
     <string name="FeedMainThemeLast">Последняя открытая</string>

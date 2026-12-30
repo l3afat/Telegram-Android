@@ -67,6 +67,10 @@ public class ScrollSlidingTextTabStrip extends HorizontalScrollView implements T
         default boolean canReorder(int page) {
             return false;
         }
+        /** The tab dragged after {@link #startReordering} is released. */
+        default void onReordered() {
+
+        }
     }
 
     private final LinearLayout tabsContainer;
@@ -123,6 +127,137 @@ public class ScrollSlidingTextTabStrip extends HorizontalScrollView implements T
 
     public long animationDuration = 200;
     private View dragging;
+    /** In the coordinates of the tabs: where the finger is, and where it holds the dragged tab. */
+    private float touchX, dragStartX;
+    private boolean reorderingByHold;
+
+    /** The held tab goes after the finger until it is released. */
+    public void startReordering(View tab) {
+        if (tab == null || tab.getParent() != tabsContainer || animatingIndicator) {
+            return;
+        }
+        reorderingByHold = true;
+        dragging = tab;
+        dragStartX = touchX;
+        setReordering(true);
+        tabsContainer.getParent().requestDisallowInterceptTouchEvent(true);
+        AndroidUtilities.cancelRunOnUIThread(edgeScrollRunnable);
+        AndroidUtilities.runOnUIThread(edgeScrollRunnable, 16);
+    }
+
+    private void finishReordering() {
+        AndroidUtilities.cancelRunOnUIThread(edgeScrollRunnable);
+        if (reorderingByHold) {
+            reorderingByHold = false;
+            setReordering(false);
+            if (delegate != null) {
+                delegate.onReordered();
+            }
+        }
+    }
+
+    private final Runnable edgeScrollRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (dragging == null || !reorderingByHold) {
+                return;
+            }
+            final float x = tabsContainer.getLeft() + touchX - getScrollX();
+            final int was = getScrollX();
+            if (x < dp(36)) {
+                scrollBy(-dp(3), 0);
+            } else if (x > getWidth() - dp(36)) {
+                scrollBy(dp(3), 0);
+            }
+            if (getScrollX() != was) {
+                touchX += getScrollX() - was;
+                moveDragging();
+            }
+            AndroidUtilities.runOnUIThread(this, 16);
+        }
+    };
+
+    private int findPosition(float x, int w) {
+        if (x < 0)
+            return 0;
+        for (int i = 0; i < tabsContainer.getChildCount(); i++) {
+            final View child = tabsContainer.getChildAt(i);
+            final float cx = child.getLeft() + child.getWidth() / 2.0f;
+            if (
+                x >= cx - Math.min(w, child.getWidth()) / 2.0f &&
+                x <= cx + Math.min(w, child.getWidth()) / 2.0f
+            ) {
+                return i;
+            }
+        }
+        // between the middles of two tabs, or after all of them
+        return x > tabsContainer.getWidth() - tabsContainer.getPaddingRight() ? tabsContainer.getChildCount() - 1 : tabsContainer.indexOfChild(dragging);
+    }
+
+    private void moveDragging() {
+        dragging.setTranslationX(touchX - dragStartX);
+        final int position = tabsContainer.indexOfChild(dragging);
+        if (currentPosition == position) {
+            invalidate();
+        }
+        // one place at a time, and only with the places of the last swap known
+        final int positionTo = tabsContainer.isLayoutRequested() ? position : position + Integer.signum(findPosition(dragging.getX() + dragging.getWidth() / 2.0f, dragging.getWidth()) - position);
+        if (positionTo != position && delegate.canReorder(positionToId.get(positionTo))) {
+            final View replacing = tabsContainer.getChildAt(positionTo);
+            if (replacing.getLeft() > dragging.getLeft()) {
+                dragStartX += (replacing.getLeft() + replacing.getWidth() - dragging.getWidth() - dragging.getLeft());
+            } else {
+                dragStartX += (replacing.getLeft() - dragging.getLeft());
+            }
+            dragging.setTranslationX(touchX - dragStartX);
+
+            final ViewGroup.LayoutParams draggingParams = dragging.getLayoutParams();
+            final ViewGroup.LayoutParams replacingParams = replacing.getLayoutParams();
+
+            final int fromX = dragging.getLeft();
+            final int toX = replacing.getLeft();
+            final int from = position;
+            final int to = positionTo;
+
+            if (currentPosition == from) {
+                currentPosition = to;
+            } else if (currentPosition == to) {
+                currentPosition = from;
+            }
+            if (previousPosition == from) {
+                previousPosition = to;
+            } else if (previousPosition == to) {
+                previousPosition = from;
+            }
+            prevLayoutWidth = -1;
+
+            final int fromId = positionToId.get(from);
+            final int toId = positionToId.get(to);
+
+            positionToId.put(from, toId);
+            idToPosition.put(toId, from);
+            positionToId.put(to, fromId);
+            idToPosition.put(fromId, to);
+            final int fromWidth = positionToWidth.get(from);
+            positionToWidth.put(from, positionToWidth.get(to));
+            positionToWidth.put(to, fromWidth);
+
+            tabsContainer.removeViewAt(Math.max(from, to));
+            tabsContainer.removeViewAt(Math.min(from, to));
+
+            tabsContainer.addView(from < to ? replacing : dragging, Math.min(from, to), from < to ? replacingParams : draggingParams);
+            tabsContainer.addView(from < to ? dragging : replacing, Math.max(from, to), from < to ? draggingParams : replacingParams);
+
+            replacing.setTranslationX(from < to ? toX - fromX : -dragging.getWidth());
+            replacing.animate().translationX(0)
+                .setDuration(320).setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT)
+                .setUpdateListener(a -> {
+                    tabsContainer.invalidate();
+                    invalidate();
+                })
+                .start();
+        }
+    }
 
     private final Runnable animationRunnable = new Runnable() {
         @Override
@@ -190,7 +325,6 @@ public class ScrollSlidingTextTabStrip extends HorizontalScrollView implements T
                 }
             }
 
-            private float sx, sy;
             private View find(float x, float y) {
                 for (int i = 0; i < getChildCount(); i++) {
                     final View child = getChildAt(i);
@@ -204,24 +338,9 @@ public class ScrollSlidingTextTabStrip extends HorizontalScrollView implements T
                 return null;
             }
 
-            private int findPosition(float x, int w) {
-                if (x < 0)
-                    return 0;
-                for (int i = 0; i < getChildCount(); i++) {
-                    final View child = getChildAt(i);
-                    final float cx = child.getLeft() + child.getWidth() / 2.0f;
-                    if (
-                        x >= cx - Math.min(w, child.getWidth()) / 2.0f &&
-                        x <= cx + Math.min(w, child.getWidth()) / 2.0f
-                    ) {
-                        return i;
-                    }
-                }
-                return getChildCount() - 1;
-            }
-
             @Override
             public boolean dispatchTouchEvent(MotionEvent ev) {
+                touchX = ev.getX();
                 if (delegate == null || !reordering) return super.dispatchTouchEvent(ev);
                 if (ev.getAction() == MotionEvent.ACTION_DOWN) {
                     dragging = find(ev.getX(), ev.getY());
@@ -231,75 +350,12 @@ public class ScrollSlidingTextTabStrip extends HorizontalScrollView implements T
                             dragging = null;
                             return super.dispatchTouchEvent(ev);
                         }
-                        sx = ev.getX();
-                        sy = ev.getY();
+                        dragStartX = ev.getX();
                         getParent().requestDisallowInterceptTouchEvent(true);
                     }
                 } else if (ev.getAction() == MotionEvent.ACTION_MOVE) {
                     if (dragging != null) {
-                        dragging.setTranslationX(ev.getX() - sx);
-                        final int position = indexOfChild(dragging);
-                        if (currentPosition == position) {
-                            ScrollSlidingTextTabStrip.this.invalidate();
-                        }
-                        if (ev.getX() < dp(16)) {
-                            ScrollSlidingTextTabStrip.this.scrollBy(-dp(1), 0);
-                        } else if (ev.getX() >= getWidth() - dp(16)) {
-                            ScrollSlidingTextTabStrip.this.scrollBy(dp(1), 0);
-                        }
-                        final int positionTo = findPosition(dragging.getX() + dragging.getWidth() / 2.0f, dragging.getWidth());
-                        if (positionTo != position && delegate.canReorder(positionToId.get(positionTo))) {
-                            final View replacing = getChildAt(positionTo);
-                            if (replacing.getLeft() > dragging.getLeft()) {
-                                sx += (replacing.getLeft() + replacing.getWidth() - dragging.getWidth() - dragging.getLeft());
-                            } else {
-                                sx += (replacing.getLeft() - dragging.getLeft());
-                            }
-                            dragging.setTranslationX(ev.getX() - sx);
-
-                            final ViewGroup.LayoutParams draggingParams = dragging.getLayoutParams();
-                            final ViewGroup.LayoutParams replacingParams = replacing.getLayoutParams();
-
-                            final int fromX = dragging.getLeft();
-                            final int toX = replacing.getLeft();
-                            final int from = position;
-                            final int to = positionTo;
-
-                            if (currentPosition == from) {
-                                currentPosition = to;
-                            } else if (currentPosition == to) {
-                                currentPosition = from;
-                            }
-                            if (previousPosition == from) {
-                                previousPosition = to;
-                            } else if (previousPosition == to) {
-                                previousPosition = from;
-                            }
-                            prevLayoutWidth = -1;
-
-                            final int fromId = positionToId.get(from);
-                            final int toId = positionToId.get(to);
-
-                            positionToId.put(from, toId);
-                            idToPosition.put(toId, from);
-                            positionToId.put(to, fromId);
-                            idToPosition.put(fromId, to);
-
-                            tabsContainer.removeViewAt(Math.max(from, to));
-                            tabsContainer.removeViewAt(Math.min(from, to));
-
-                            tabsContainer.addView(from < to ? replacing : dragging, Math.min(from, to), from < to ? replacingParams : draggingParams);
-                            tabsContainer.addView(from < to ? dragging : replacing, Math.max(from, to), from < to ? draggingParams : replacingParams);
-
-                            replacing.setTranslationX(toX - fromX);
-                            replacing.animate().translationX(0)
-                                .setDuration(320).setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT)
-                                .setUpdateListener(a -> {
-                                    invalidate();
-                                    ScrollSlidingTextTabStrip.this.invalidate();
-                                })
-                                .start();
-                        }
+                        moveDragging();
                     }
                 } else if (ev.getAction() == MotionEvent.ACTION_UP) {
                     if (dragging != null) {
@@ -315,6 +371,7 @@ public class ScrollSlidingTextTabStrip extends HorizontalScrollView implements T
                             .start();
                     }
                     dragging = null;
+                    finishReordering();
                 } else if (ev.getAction() == MotionEvent.ACTION_CANCEL) {
 
                     if (dragging != null) {
@@ -330,6 +387,7 @@ public class ScrollSlidingTextTabStrip extends HorizontalScrollView implements T
                             .start();
                     }
                     dragging = null;
+                    finishReordering();
                 }
                 return dragging != null || super.dispatchTouchEvent(ev);
             }

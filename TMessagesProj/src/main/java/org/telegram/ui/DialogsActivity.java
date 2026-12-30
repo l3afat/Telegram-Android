@@ -12228,17 +12228,21 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             final boolean hasCaption = MessagePreviewParams.hasCaption(forwardMessages);
             final MessagePreviewView.ToggleButton senderButton = new MessagePreviewView.ToggleButton(
                 getContext(),
-                R.raw.name_hide, getString(hasCaption ? R.string.ForwardShowNameAndText : R.string.ShowSendersName),
+                R.raw.name_hide, getString(hasCaption ? R.string.ForwardShowNameAndCaption : R.string.ShowSendersName),
                 R.raw.name_show, getString(R.string.HideSendersName),
                 getResourceProvider()
             );
-            // the presses go around: hide the name, hide the text too, show everything
+            // the presses go around: hide the name, hide the caption too, show everything
             final Utilities.Callback<Boolean> update = animated -> {
                 final boolean senderHidden = hideForwardSender(forwardMessages);
-                if (senderHidden && hasCaption && !hideForwardCaption(forwardMessages)) {
-                    senderButton.setState(true, getString(R.string.ForwardHideText), animated);
-                } else {
+                if (!hasCaption) {
                     senderButton.setState(senderHidden, animated);
+                } else if (!senderHidden) {
+                    senderButton.setState(R.raw.name_show, true, getString(R.string.HideSendersName), animated);
+                } else if (!hideForwardCaption(forwardMessages)) {
+                    senderButton.setState(R.raw.caption_show, true, getString(R.string.HideCaption), animated);
+                } else {
+                    senderButton.setState(R.drawable.msg_stories_views, false, getString(R.string.ForwardShowNameAndCaption), animated);
                 }
             };
             update.run(false);

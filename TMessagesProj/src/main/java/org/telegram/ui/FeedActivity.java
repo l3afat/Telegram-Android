@@ -189,6 +189,7 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
             ForegroundDetector.getInstance().removeListener(foregroundListener);
         }
         closePages();
+        getFeed().getRecommendations().close(this);
         Bulletin.removeDelegate(this);
         super.onFragmentDestroy();
     }
@@ -784,6 +785,7 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
         actionModeFactor = 0;
         searchFactor = 0;
         tabsHiddenFactor = 0;
+        closeRecommendations();
         updateFolderInfo();
         updateHeader();
         updateStatusBar();
@@ -806,8 +808,18 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
 
     /** The user comes to the recommendations: they are requested now, if they are out of date. */
     private void openRecommendations() {
-        if (resumed && page != null && page.folderId == FeedRecommendations.FOLDER_ID && getFeed().getRecommendations().open()) {
-            checkPage();
+        if (resumed && page != null && page.folderId == FeedRecommendations.FOLDER_ID) {
+            getFeed().getRecommendations().open(this);
+            if (!page.isActual()) {
+                checkPage();
+            }
+        }
+    }
+
+    /** The user has gone to another folder: the new posts can be shown the next time. */
+    private void closeRecommendations() {
+        if (page != null && page.folderId != FeedRecommendations.FOLDER_ID) {
+            getFeed().getRecommendations().close(this);
         }
     }
 
@@ -825,7 +837,7 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
     /** The page is on the screen after this, not resumed yet. */
     private Page obtainPage(int folderId) {
         if (resumed && folderId == FeedRecommendations.FOLDER_ID) {
-            getFeed().getRecommendations().open();
+            getFeed().getRecommendations().open(this);
         }
         dropOutdatedPages();
         for (int i = 0; i < cachedPages.size(); i++) {
@@ -1008,6 +1020,7 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
         }
         if (page != null) {
             page.view.setTranslationX(0);
+            closeRecommendations();
         }
         checkPageLater();
     }
@@ -1364,8 +1377,11 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
         } else if (id == NotificationCenter.didUpdateConnectionState) {
             updateFolderInfo();
             if (resumed && page != null && page.folderId == FeedRecommendations.FOLDER_ID &&
-                    getConnectionsManager().getConnectionState() == ConnectionsManager.ConnectionStateConnected && getFeed().getRecommendations().retry()) {
-                checkPage();
+                    getConnectionsManager().getConnectionState() == ConnectionsManager.ConnectionStateConnected) {
+                getFeed().getRecommendations().retry();
+                if (!page.isActual()) {
+                    checkPage();
+                }
             }
         }
     }
@@ -1437,23 +1453,6 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
         return getChat() != null && getChat().isFeedSearching();
     }
 
-    private static boolean searchRequested;
-
-    /** Goes from a page of a theme back to the feed, to the search in this theme. */
-    static void searchIn(FeedThemeActivity from, int folderId) {
-        FeedController.getInstance(from.getCurrentAccount()).setOpenedFolderId(folderId);
-        searchRequested = true;
-        final INavigationLayout layout = from.getParentLayout();
-        if (layout != null) {
-            for (BaseFragment fragment : new ArrayList<>(layout.getFragmentStack())) {
-                if (fragment instanceof FeedSettingsActivity) {
-                    fragment.removeSelfFromStack();
-                }
-            }
-        }
-        from.finishFragment();
-    }
-
     private void openSearch() {
         root.stopPaging();
         if (getChat() != null) {
@@ -1476,13 +1475,21 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
         return forward ? isLastTab : isFirstTab;
     }
 
+    /** From a shortcut, while the feed is the open section. */
+    void openRequestedFolder() {
+        if (resumed) {
+            onParentTabAppear();
+        } // otherwise in onResume
+    }
+
     /** The user has come from another section, not back from a channel or from the background. */
     @Override
     public void onParentTabAppear() {
+        getFeed().openMainFolder();
+        getFeed().onRequestedFolderOpened();
         if (fragmentView == null || tabsView == null || page == null) {
             return;
         }
-        getFeed().openMainFolder();
         if (page.folderId != getFeed().getOpenedFolderId()) {
             openFolder();
             tabsView.stopAnimatingIndicator();
@@ -1529,12 +1536,17 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
         super.onResume();
         if (!resumed) {
             resumed = true;
+            final boolean requested = getFeed().isFolderRequested();
+            if (requested) {
+                getFeed().openMainFolder();
+                getFeed().onRequestedFolderOpened();
+            }
             updateTabs(false);
             if (page != null && page.folderId != getFeed().getOpenedFolderId()) {
                 tabsView.selectTabWithStableId(getFeed().getOpenedFolderId()); // for the search from the page of a theme
             }
             checkPage();
-            if (!getFeed().getRecommendations().isReady()) {
+            if (requested || !getFeed().getRecommendations().isReady()) {
                 openRecommendations(); // the first time; a return from a channel changes nothing
             }
             updateFolderInfo();
@@ -1565,10 +1577,6 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
             if (page != null && page.chat != null && !page.fullyVisible) {
                 page.fullyVisible = true;
                 page.chat.onBecomeFullyVisible();
-            }
-            if (searchRequested) {
-                searchRequested = false;
-                AndroidUtilities.runOnUIThread(this::openSearch);
             }
         }
     }

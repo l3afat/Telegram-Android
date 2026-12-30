@@ -114,6 +114,7 @@ import org.telegram.messenger.ChatObject;
 import org.telegram.messenger.ContactsController;
 import org.telegram.messenger.ContactsLoadingObserver;
 import org.telegram.messenger.DialogObject;
+import org.telegram.messenger.FeedController;
 import org.telegram.messenger.FileLoader;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.FingerprintController;
@@ -1598,6 +1599,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         int push_enc_id = 0;
         int push_msg_id = 0;
         int open_settings = 0;
+        int feedFolderId = 0;
         int open_widget_edit = -1;
         int open_widget_edit_type = -1;
         int open_new_dialog = 0;
@@ -2978,6 +2980,9 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
                             }
                         }), ConnectionsManager.RequestFlagFailOnServerErrors);
                         pushOpened = true;
+                    } else if (intent.getIntExtra("feedFolder", 0) != 0) {
+                        NotificationCenter.getInstance(intentAccount[0]).postNotificationName(NotificationCenter.closeChats);
+                        feedFolderId = intent.getIntExtra("feedFolder", 0);
                     } else if (widgetId != 0) {
                         open_settings = 6;
                         open_widget_edit = widgetId;
@@ -3355,6 +3360,8 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
                     rightActionBarLayout.rebuildFragments(INavigationLayout.REBUILD_FLAG_REBUILD_LAST);
                 }
                 pushOpened = true;
+            } else if (feedFolderId != 0) {
+                openFeedFolder(feedFolderId);
             } else if (openBot) {
                 processAttachedMenuBotFromShortcut(botId);
                 pushOpened = false;
@@ -3418,6 +3425,34 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
 
         intent.setAction(null);
         return pushOpened;
+    }
+
+    /** From a shortcut: the main screen with the feed at this theme. */
+    private void openFeedFolder(int folderId) {
+        FeedController.getInstance(currentAccount).requestFolder(folderId);
+        MainTabsActivity mainTabsActivity = null;
+        for (BaseFragment fragment : new ArrayList<>(actionBarLayout.getFragmentStack())) {
+            if (fragment instanceof MainTabsActivity) {
+                mainTabsActivity = (MainTabsActivity) fragment;
+            }
+        }
+        if (mainTabsActivity == null) {
+            mainTabsActivity = new MainTabsActivity();
+            mainTabsActivity.prepareDialogsActivity(null);
+            mainTabsActivity.openFeed();
+            actionBarLayout.addFragmentToStack(mainTabsActivity, INavigationLayout.FORCE_NOT_ATTACH_VIEW);
+            actionBarLayout.rebuildFragments(INavigationLayout.REBUILD_FLAG_REBUILD_LAST);
+            return;
+        }
+        // what is opened over the main screen is closed
+        final List<BaseFragment> stack = actionBarLayout.getFragmentStack();
+        for (int i = stack.size() - 2; i > stack.indexOf(mainTabsActivity); i--) {
+            actionBarLayout.removeFragmentFromStack(i);
+        }
+        if (actionBarLayout.getLastFragment() != null && stack.get(stack.size() - 1) != mainTabsActivity) {
+            actionBarLayout.closeLastFragment(false);
+        }
+        mainTabsActivity.openFeed();
     }
 
     public void openEmailSettings(TL_account.Password currentPassword) {

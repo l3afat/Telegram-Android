@@ -2477,8 +2477,7 @@ public class MessagePreviewView extends FrameLayout {
             setState(state1, state1 ? text1 : text2, animated);
         }
 
-        /** With another text, no longer than the texts of the two states. */
-        public void setState(boolean state1, String text, boolean animated) {
+        private void setState(boolean state1, String text, boolean animated) {
             if (!first && state1 == isState1 && TextUtils.equals(text, textDrawable.getText())) {
                 return;
             }
@@ -2487,6 +2486,19 @@ public class MessagePreviewView extends FrameLayout {
             iconDrawable.setState(state1, animated);
             first = false;
 
+            setContentDescription(textDrawable.getText());
+        }
+
+        private int icon;
+
+        /** For more than two states: an animation (from R.raw) or a picture, and a text no longer than the texts of the two states. */
+        public void setState(int icon, boolean isAnimation, String text, boolean animated) {
+            if (this.icon == icon) {
+                return;
+            }
+            this.icon = icon;
+            textDrawable.setText(text, animated && !LocaleController.isRTL);
+            iconDrawable.setIcon(icon, isAnimation, animated);
             setContentDescription(textDrawable.getText());
         }
 
@@ -2561,8 +2573,43 @@ public class MessagePreviewView extends FrameLayout {
         private RLottieDrawable state1, state2;
         private RLottieDrawable currentState;
 
+        private View view;
+        private ColorFilter colorFilter;
+        @Nullable
+        private RLottieDrawable iconAnimation;
+        @Nullable
+        private Drawable iconPicture;
+
+        /** Instead of the two states. */
+        void setIcon(int icon, boolean isAnimation, boolean animated) {
+            if (iconAnimation != null) {
+                iconAnimation.recycle(true);
+                iconAnimation = null;
+            }
+            iconPicture = null;
+            if (isAnimation) {
+                iconAnimation = new RLottieDrawable(icon, dp(24), dp(24));
+                iconAnimation.setMasterParent(view);
+                iconAnimation.setAllowDecodeSingleFrame(true);
+                iconAnimation.setPlayInDirectionOfCustomEndFrame(true);
+                iconAnimation.setAutoRepeat(0);
+                iconAnimation.setColorFilter(colorFilter);
+                if (animated) {
+                    iconAnimation.setCurrentFrame(0);
+                    iconAnimation.start();
+                } else {
+                    iconAnimation.setCurrentFrame(iconAnimation.getFramesCount() - 1);
+                }
+            } else {
+                iconPicture = view.getContext().getResources().getDrawable(icon).mutate();
+                iconPicture.setColorFilter(colorFilter);
+            }
+            view.invalidate();
+        }
+
         // R.raw.media_shrink, R.raw.media_enlarge
         public RLottieToggleDrawable(View view, int state1Res, int state2Res) {
+            this.view = view;
             state1 = new RLottieDrawable(state1Res, dp(24), dp(24));
             state1.setMasterParent(view);
             state1.setAllowDecodeSingleFrame(true);
@@ -2583,6 +2630,9 @@ public class MessagePreviewView extends FrameLayout {
             detached = true;
             state1.recycle(true);
             state2.recycle(true);
+            if (iconAnimation != null) {
+                iconAnimation.recycle(true);
+            }
         }
 
         private boolean isState1;
@@ -2610,6 +2660,12 @@ public class MessagePreviewView extends FrameLayout {
                 getBounds().centerX() + dp(12),
                 getBounds().centerY() + dp(12)
             );
+            if (iconAnimation != null || iconPicture != null) {
+                final Drawable drawable = iconAnimation != null ? iconAnimation : iconPicture;
+                drawable.setBounds(AndroidUtilities.rectTmp2);
+                drawable.draw(canvas);
+                return;
+            }
             if (currentState.isLastFrame() && currentState != (isState1 ? state1 : state2)) {
                 currentState = isState1 ? state1 : state2;
                 currentState.setCurrentFrame(currentState.getFramesCount() - 1);
@@ -2626,8 +2682,15 @@ public class MessagePreviewView extends FrameLayout {
 
         @Override
         public void setColorFilter(@Nullable ColorFilter colorFilter) {
+            this.colorFilter = colorFilter;
             state1.setColorFilter(colorFilter);
             state2.setColorFilter(colorFilter);
+            if (iconAnimation != null) {
+                iconAnimation.setColorFilter(colorFilter);
+            }
+            if (iconPicture != null) {
+                iconPicture.setColorFilter(colorFilter);
+            }
         }
 
         @Override

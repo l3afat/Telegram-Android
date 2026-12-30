@@ -15,7 +15,6 @@ import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
-import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.text.SpannableStringBuilder;
@@ -29,9 +28,7 @@ import android.view.ViewTreeObserver;
 import android.widget.FrameLayout;
 
 import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
 import androidx.core.content.ContextCompat;
-import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
@@ -53,7 +50,6 @@ import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.R;
 import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.UserObject;
-import org.telegram.messenger.Utilities;
 import org.telegram.messenger.browser.Browser;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.TLMethod;
@@ -82,13 +78,11 @@ import org.telegram.ui.Components.BackupImageView;
 import org.telegram.ui.Components.ColoredImageSpan;
 import org.telegram.ui.Components.CubicBezierInterpolator;
 import org.telegram.ui.Components.EmbedBottomSheet;
-import org.telegram.ui.Components.ExtendedGridLayoutManager;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.Forum.ForumUtilities;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.SearchViewPager;
-import org.telegram.ui.Components.Size;
 import org.telegram.ui.Components.StickerEmptyView;
 import org.telegram.ui.Components.blur3.BlurredBackgroundDrawableViewFactory;
 import org.telegram.ui.Components.blur3.capture.IBlur3Capture;
@@ -120,8 +114,6 @@ public class FilteredSearchView extends FrameLayout implements Theme.Colorable, 
     public SparseArray<MessageObject> messagesById = new SparseArray<>();
     public ArrayList<String> sections = new ArrayList<>();
     public HashMap<String, ArrayList<MessageObject>> sectionArrays = new HashMap<>();
-
-    private static final int FEED_PAGE = 30;
 
     private int columnsCount = 3;
     private int nextSearchRate;
@@ -209,7 +201,7 @@ public class FilteredSearchView extends FrameLayout implements Theme.Colorable, 
                         if (message == null) {
                             break;
                         }
-                        if (message.getId() == messageObject.getId() && message.getDialogId() == messageObject.getDialogId()) {
+                        if (message.getId() == messageObject.getId()) {
                             BackupImageView imageView = cell.getImageView(i);
                             imageReceiver = imageView.getImageReceiver();
                             imageView.getLocationInWindow(coords);
@@ -218,7 +210,7 @@ public class FilteredSearchView extends FrameLayout implements Theme.Colorable, 
                 } else if (view instanceof SharedDocumentCell) {
                     SharedDocumentCell cell = (SharedDocumentCell) view;
                     MessageObject message = cell.getMessage();
-                    if (message.getId() == messageObject.getId() && message.getDialogId() == messageObject.getDialogId()) {
+                    if (message.getId() == messageObject.getId()) {
                         BackupImageView imageView = cell.getImageView();
                         imageReceiver = imageView.getImageReceiver();
                         imageView.getLocationInWindow(coords);
@@ -226,7 +218,7 @@ public class FilteredSearchView extends FrameLayout implements Theme.Colorable, 
                 } else if (view instanceof ContextLinkCell) {
                     ContextLinkCell cell = (ContextLinkCell) view;
                     MessageObject message = (MessageObject) cell.getParentObject();
-                    if (message != null && message.getId() == messageObject.getId() && message.getDialogId() == messageObject.getDialogId()) {
+                    if (message != null && message.getId() == messageObject.getId()) {
                         imageReceiver = cell.getPhotoImage();
                         cell.getLocationInWindow(coords);
                     }
@@ -286,7 +278,7 @@ public class FilteredSearchView extends FrameLayout implements Theme.Colorable, 
 
     private Delegate delegate;
     private SearchViewPager.ChatPreviewDelegate chatPreviewDelegate;
-    public LinearLayoutManager layoutManager;
+    public final LinearLayoutManager layoutManager;
     private final FlickerLoadingView loadingView;
     private boolean firstLoading = true;
     private AnimationNotificationsLocker notificationsLocker = new AnimationNotificationsLocker();
@@ -464,136 +456,6 @@ public class FilteredSearchView extends FrameLayout implements Theme.Colorable, 
         recyclerListView.setEmptyView(emptyView);
         emptyView.setVisibility(View.GONE);
         checkUi_floatingDateView();
-    }
-
-    // a page of a feed's theme: the posts come from its own loader, and the list is scrolled together with a header
-
-    private FeedMediaLoader feedLoader;
-    private FeedGifAdapter feedGifAdapter;
-    private float floatingDateTop;
-
-    public void setFeedMode(boolean gifs) {
-        ThemeBind.backgroundColor(this, ThemeBind.alpha(Theme.key_windowBackgroundWhite, 0));
-        setClipChildren(false);
-        setClipToPadding(false);
-        recyclerListView.setClipToPadding(false);
-        // the empty list takes the touches that scroll the header
-        recyclerListView.setHideIfEmpty(false);
-        recyclerListView.setVisibility(View.VISIBLE);
-        if (gifs) {
-            feedGifAdapter = new FeedGifAdapter(getContext());
-            final ExtendedGridLayoutManager gridLayoutManager = new ExtendedGridLayoutManager(getContext(), 100) {
-                private final Size size = new Size();
-
-                @Override
-                protected Size getSizeForItem(int i) {
-                    final TLRPC.Document document = i < messages.size() ? messages.get(i).getDocument() : null;
-                    size.width = size.height = 100;
-                    if (document != null) {
-                        final TLRPC.PhotoSize thumb = FileLoader.getClosestPhotoSizeWithSize(document.thumbs, 90);
-                        if (thumb != null && thumb.w != 0 && thumb.h != 0) {
-                            size.width = thumb.w;
-                            size.height = thumb.h;
-                        }
-                        for (int b = 0; b < document.attributes.size(); b++) {
-                            final TLRPC.DocumentAttribute attribute = document.attributes.get(b);
-                            if (attribute instanceof TLRPC.TL_documentAttributeImageSize || attribute instanceof TLRPC.TL_documentAttributeVideo) {
-                                size.width = attribute.w;
-                                size.height = attribute.h;
-                                break;
-                            }
-                        }
-                    }
-                    return size;
-                }
-            };
-            gridLayoutManager.setSpanSizeLookup(new GridLayoutManager.SpanSizeLookup() {
-                @Override
-                public int getSpanSize(int position) {
-                    return Math.min(gridLayoutManager.getSpanSizeForItem(position), gridLayoutManager.getSpanCount());
-                }
-            });
-            recyclerListView.addItemDecoration(new RecyclerView.ItemDecoration() {
-                @Override
-                public void getItemOffsets(@NonNull Rect outRect, @NonNull View view, @NonNull RecyclerView parent, @NonNull RecyclerView.State state) {
-                    final int position = parent.getChildAdapterPosition(view);
-                    if (position < 0) {
-                        return;
-                    }
-                    outRect.top = gridLayoutManager.isFirstRow(position) ? 0 : dp(2);
-                    outRect.right = gridLayoutManager.isLastInRow(position) ? 0 : dp(2);
-                }
-            });
-            recyclerListView.setLayoutManager(layoutManager = gridLayoutManager);
-        }
-    }
-
-    /** Shows the posts of the loader from the beginning; null: they can't be loaded yet. */
-    public void showFeed(@Nullable FeedMediaLoader loader, FiltersView.MediaFilterData filter) {
-        feedLoader = loader;
-        lastSearchFilterQueryString = null;
-        if (loader != null) {
-            search(0, 0, 0, 0, filter, false, "", true);
-        } else {
-            loadingView.setViewType(FlickerLoadingView.PHOTOS_TYPE);
-            emptyView.showProgress(true, false);
-            emptyView.setVisibility(View.VISIBLE);
-        }
-    }
-
-    /** Where the content starts under the header, from the top of this view. */
-    public void setContentTop(float top) {
-        loadingView.setTranslationY(top);
-        emptyView.linearLayout.setTranslationY(top / 2f);
-        if (floatingDateTop != top) {
-            floatingDateTop = top;
-            checkUi_floatingDateView();
-        }
-    }
-
-    private class FeedGifAdapter extends RecyclerListView.SelectionAdapter {
-        private final Context mContext;
-
-        FeedGifAdapter(Context context) {
-            mContext = context;
-        }
-
-        @Override
-        public boolean isEnabled(RecyclerView.ViewHolder holder) {
-            return true;
-        }
-
-        @Override
-        public int getItemCount() {
-            return messages.size();
-        }
-
-        @NonNull
-        @Override
-        public RecyclerView.ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
-            final ContextLinkCell cell = new ContextLinkCell(mContext, true, null);
-            cell.setCanPreviewGif(true);
-            return new RecyclerListView.Holder(cell);
-        }
-
-        @Override
-        public void onBindViewHolder(@NonNull RecyclerView.ViewHolder holder, int position) {
-            final MessageObject messageObject = messages.get(position);
-            final TLRPC.Document document = messageObject.getDocument();
-            if (document != null) {
-                final ContextLinkCell cell = (ContextLinkCell) holder.itemView;
-                cell.setGif(document, messageObject, messageObject.messageOwner.date, false);
-                messageHashIdTmp.set(messageObject.getId(), messageObject.getDialogId());
-                cell.setChecked(uiCallback.actionModeShowing() && uiCallback.isSelected(messageHashIdTmp), false);
-            }
-        }
-
-        @Override
-        public void onViewAttachedToWindow(@NonNull RecyclerView.ViewHolder holder) {
-            final ImageReceiver imageReceiver = ((ContextLinkCell) holder.itemView).getPhotoImage();
-            imageReceiver.setAllowStartAnimation(true);
-            imageReceiver.startAnimation();
-        }
     }
 
     BlurredBackgroundDrawableViewFactory blurredBackgroundDrawableFactory;
@@ -835,7 +697,7 @@ public class FilteredSearchView extends FrameLayout implements Theme.Colorable, 
             ArrayList<Object> finalResultArray = resultArray;
             final ArrayList<FiltersView.DateData> dateData = new ArrayList<>();
             FiltersView.fillTipDates(lastMessagesSearchString, dateData);
-            final Utilities.Callback2<TLRPC.messages_Messages, TLRPC.TL_error> onResponse = (response, error) -> {
+            ConnectionsManager.getInstance(currentAccount).sendRequestTyped(request, (response, error) -> {
                 ArrayList<MessageObject> messageObjects = new ArrayList<>();
                 if (error == null) {
                     TLRPC.messages_Messages res = response;
@@ -915,10 +777,6 @@ public class FilteredSearchView extends FrameLayout implements Theme.Colorable, 
                                 }
                                 emptyView.subtitle.setVisibility(View.VISIBLE);
                                 emptyView.subtitle.setText(str);
-                                if (feedLoader != null) {
-                                    emptyView.title.setText(LocaleController.getString(R.string.NoResult));
-                                    emptyView.subtitle.setVisibility(View.GONE);
-                                }
                             } else {
                                 emptyView.title.setText(LocaleController.getString(R.string.SearchEmptyViewTitle2));
                                 emptyView.subtitle.setVisibility(View.VISIBLE);
@@ -933,9 +791,7 @@ public class FilteredSearchView extends FrameLayout implements Theme.Colorable, 
                     if (currentSearchFilter != null) {
                         switch (currentSearchFilter.filterType) {
                             case FiltersView.FILTER_TYPE_MEDIA:
-                                if (feedGifAdapter != null) {
-                                    adapter = feedGifAdapter;
-                                } else if (TextUtils.isEmpty(currentDataQuery)) {
+                                if (TextUtils.isEmpty(currentDataQuery)) {
                                     adapter = sharedPhotoVideoAdapter;
                                 } else {
                                     adapter = dialogsAdapter;
@@ -1060,14 +916,8 @@ public class FilteredSearchView extends FrameLayout implements Theme.Colorable, 
                     }
                     adapter.notifyDataSetChanged();
                 });
-            };
-            if (feedLoader != null) {
-                final int shown = filterAndQueryIsSame ? messages.size() : 0;
-                feedLoader.load(FEED_PAGE, (found, ended) -> Utilities.globalQueue.postRunnable(() -> onResponse.run(FeedMediaLoader.toResponse(found, shown, ended), null)));
-            } else {
-                ConnectionsManager.getInstance(currentAccount).sendRequestTyped(request, onResponse);
-            }
-        }, (filterAndQueryIsSame && !messages.isEmpty()) || feedLoader != null ? 0 : 350);
+            });
+        }, (filterAndQueryIsSame && !messages.isEmpty()) ? 0 : 350);
 
         if (currentSearchFilter == null) {
             loadingView.setViewType(FlickerLoadingView.DIALOG_TYPE);
@@ -1618,7 +1468,7 @@ public class FilteredSearchView extends FrameLayout implements Theme.Colorable, 
                                 return result;
                             } else if (messageObject.isMusic()) {
                                 MediaController.PlaylistGlobalSearchParams params = new MediaController.PlaylistGlobalSearchParams(currentDataQuery, currentSearchDialogId, currentSearchMinDate, currentSearchMinDate, currentSearchFilter);
-                                params.endReached = endReached || feedLoader != null;
+                                params.endReached = endReached;
                                 params.nextSearchRate = nextSearchRate;
                                 params.totalCount = totalCount;
                                 params.folderId = currentIncludeFolder ? 1 : 0;
@@ -1961,7 +1811,7 @@ public class FilteredSearchView extends FrameLayout implements Theme.Colorable, 
     private void checkUi_floatingDateView() {
         final float factor = animatorFloatingDataVisible.getFloatValue();
 
-        floatingDateView.setTranslationY(floatingDateTop - dp(24) * (1f - factor));
+        floatingDateView.setTranslationY(-dp(24) * (1f - factor));
         floatingDateView.setAlpha(factor);
         floatingDateView.setVisibility(factor > 0 ? View.VISIBLE : View.INVISIBLE);
     }

@@ -6,6 +6,7 @@ import androidx.annotation.Nullable;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.SerializedData;
 import org.telegram.tgnet.TLObject;
 import org.telegram.tgnet.TLRPC;
@@ -51,6 +52,8 @@ public class FeedRecommendations extends BaseController {
     private static final int MAX_REQUESTS = 6;
     private static final int TIMEOUT = 10_000;
     private static final int RETRY_DELAY = 30_000;
+    private static final int FIRST_CHECK_DELAY = 2_000;
+    private static final int CHECK_PERIOD = 20_000;
 
     /** A post, or an album. */
     private static class Post {
@@ -101,14 +104,22 @@ public class FeedRecommendations extends BaseController {
     private ArrayList<Post> loadedPosts = new ArrayList<>();
     /** The posts pinned in the folder stay in it, whatever their age. */
     private ArrayList<Post> pinnedPosts = new ArrayList<>();
-    /** What the folder shows, the oldest first. It stays the same until the next refresh. Null while it is not known. */
+    /** What the folder shows, the oldest first. It does not change while the folder is open. Null while it is not known. */
     @Nullable
     private ArrayList<Post> shown;
     private int generation;
 
     private boolean fileLoaded;
+    /** Newer posts have come for the open folder, they are shown the next time it is opened. */
+    private boolean updated;
+    /** The screens where the folder is open. */
+    private final HashSet<Object> viewers = new HashSet<>();
+    /** -1: to be counted. */
+    private int unreadCount = -1;
+    /** The file is being read, or the channels are being asked. */
     private boolean loading;
     private boolean failed;
+    private int failures;
     private long lastAttempt;
 
     FeedRecommendations(FeedController controller, int num) {
@@ -293,10 +304,18 @@ public class FeedRecommendations extends BaseController {
                 if (getActiveChannels().isEmpty()) {
                     channelsTime = 0; // none yet, or the chats are not on the device anymore
                 }
-                if (isStale()) {
-                    refresh();
-                } else {
-                    show();
+                loading = false;
+                final boolean stale = isStale();
+                select();
+                if (stale && shown.isEmpty()) {
+                    shown = null; // nothing from the last time, it is being loaded
+                }
+                if (stale) {
+                    startRefresh();
+                }
+                if (shown != null) {
+                    getNotificationCenter().postNotificationName(NotificationCenter.feedRecommendationsUpdated);
+                    getNotificationCenter().postNotificationName(NotificationCenter.feedUnreadUpdated);
                 }
             });
         });
@@ -313,9 +332,12 @@ public class FeedRecommendations extends BaseController {
         loadedPosts = new ArrayList<>();
         pinnedPosts = new ArrayList<>();
         shown = null;
+        updated = false;
+        unreadCount = -1;
         fileLoaded = false;
         loading = false;
         failed = false;
+        failures = 0;
         lastAttempt = 0;
         generation++;
         getMessagesStorage().getStorageQueue().postRunnable(() -> getFile().delete());
@@ -343,53 +365,115 @@ public class FeedRecommendations extends BaseController {
     }
 
     /**
-     * The user opens the folder. Requests what is out of date.
-     * @return true if the folder is not ready now, {@link NotificationCenter#feedRecommendationsUpdated} follows
+     * The user opens the folder. It shows at once what is on the device; what is out of date is requested in the background.
+     * {@link #getGeneration} changes if the folder shows something else now.
      */
-    public boolean open() {
-        if (loading) {
-            return false;
-        }
+    public void open(Object viewer) {
+        viewers.add(viewer);
         if (!fileLoaded) {
-            startLoading();
-            loadFile();
-            return true;
+            if (!loading) {
+                loading = true;
+                loadFile();
+            }
+            return;
         }
-        if (isStale()) {
-            startLoading();
-            AndroidUtilities.runOnUIThread(this::refresh);
-            return true;
+        final boolean refresh = !loading && isStale();
+        if (shown != null && viewers.size() == 1 && (updated || refresh)) {
+            select(); // without the posts that were seen the last time
         }
-        if (shown == null) {
-            startLoading();
-            AndroidUtilities.runOnUIThread(this::show);
-            return true;
+        if (refresh) {
+            startRefresh();
+        } else if (shown == null && !loading) {
+            select();
         }
-        return false;
+        getNotificationCenter().postNotificationName(NotificationCenter.feedUnreadUpdated);
+    }
+
+    /** The user has left the folder. */
+    public void close(Object viewer) {
+        if (viewers.remove(viewer) && viewers.isEmpty() && updated) {
+            AndroidUtilities.runOnUIThread(() -> {
+                if (viewers.isEmpty() && updated) {
+                    show();
+                }
+            });
+        }
     }
 
     /** The connection is back. */
-    public boolean retry() {
-        if (!failed) {
-            return false;
+    public void retry() {
+        if (failed && !loading) {
+            lastAttempt = 0;
+            startRefresh();
         }
-        lastAttempt = 0;
-        return open();
     }
 
-    private void startLoading() {
+    // while the app is open the posts are kept up to date, also for the hidden folder
+
+    private final Runnable checkRunnable = this::check;
+
+    void startChecking() {
+        AndroidUtilities.cancelRunOnUIThread(checkRunnable);
+        AndroidUtilities.runOnUIThread(checkRunnable, FIRST_CHECK_DELAY);
+    }
+
+    void stopChecking() {
+        AndroidUtilities.cancelRunOnUIThread(checkRunnable);
+    }
+
+    private void check() {
+        AndroidUtilities.cancelRunOnUIThread(checkRunnable);
+        AndroidUtilities.runOnUIThread(checkRunnable, CHECK_PERIOD);
+        if (loading || UserConfig.selectedAccount != currentAccount || !getUserConfig().isClientActivated() || !getMessagesController().dialogsLoaded ||
+                getConnectionsManager().getConnectionState() != ConnectionsManager.ConnectionStateConnected || !hasSourceChannels()) {
+            return;
+        }
+        if (!fileLoaded) {
+            loading = true;
+            loadFile();
+        } else if (isStale((long) RETRY_DELAY << Math.min(failures, 6))) { // less and less often while it fails
+            startRefresh();
+        }
+    }
+
+    private void startRefresh() {
         loading = true;
-        keepPinnedPosts();
-        shown = null;
-        generation++;
+        if (shown != null && shown.isEmpty() && !viewers.isEmpty()) {
+            shown = null; // the user waits for the first posts
+            generation++;
+        }
+        AndroidUtilities.runOnUIThread(this::refresh);
+    }
+
+    /** What was requested is here, or has failed. */
+    private void onRefreshed() {
+        if (!loading) {
+            return; // the account has left meanwhile
+        }
+        loading = false;
+        failures = failed ? failures + 1 : 0;
+        if (shown != null && !shown.isEmpty()) {
+            if (failed) {
+                return;
+            }
+            if (!viewers.isEmpty()) {
+                updated = true;
+                return;
+            }
+        }
+        show();
     }
 
     private boolean isStale() {
-        if (lastAttempt != 0 && Math.abs(System.currentTimeMillis() - lastAttempt) < RETRY_DELAY) {
+        return isStale(RETRY_DELAY);
+    }
+
+    private boolean isStale(long retryDelay) {
+        if (lastAttempt != 0 && Math.abs(System.currentTimeMillis() - lastAttempt) < retryDelay) {
             return false;
         }
         final int now = getConnectionsManager().getCurrentTime();
-        return Math.abs(now - postsTime) >= POSTS_PERIOD || channels.isEmpty() && hasSourceChannels();
+        return Math.abs(now - postsTime) >= POSTS_PERIOD || channels.isEmpty() && Math.abs(now - channelsTime) >= POSTS_PERIOD && hasSourceChannels();
     }
 
     private boolean canRecommend(long dialogId) {
@@ -560,12 +644,12 @@ public class FeedRecommendations extends BaseController {
                 });
                 channels.clear();
                 channels.addAll(found.subList(0, Math.min(found.size(), MAX_STORED_CHANNELS)));
-                if (answers[0] * 2 >= sources.size()) {
+                if (!sources.isEmpty() && answers[0] * 2 >= sources.size()) {
                     channelsTime = getConnectionsManager().getCurrentTime();
                 } // otherwise the next refresh asks again
             } else if (channels.isEmpty()) {
                 failed = true;
-                show();
+                onRefreshed();
                 return;
             }
             requestPosts();
@@ -609,7 +693,7 @@ public class FeedRecommendations extends BaseController {
                 postsTime = getConnectionsManager().getCurrentTime();
                 saveFile();
             }
-            show();
+            onRefreshed();
         });
     }
 
@@ -677,9 +761,13 @@ public class FeedRecommendations extends BaseController {
     // what is shown
 
     private void show() {
-        if (!loading) {
-            return;
-        }
+        select();
+        getNotificationCenter().postNotificationName(NotificationCenter.feedRecommendationsUpdated);
+        getNotificationCenter().postNotificationName(NotificationCenter.feedUnreadUpdated);
+    }
+
+    /** Takes the posts to show out of the loaded ones: the seen ones go away. */
+    private void select() {
         final int now = getConnectionsManager().getCurrentTime();
         for (Iterator<Integer> it = seen.values().iterator(); it.hasNext(); ) {
             if (now - it.next() > SEEN_PERIOD) {
@@ -708,11 +796,11 @@ public class FeedRecommendations extends BaseController {
         }
         Collections.sort(posts, (a, b) -> FeedController.comparePosts(a.first().date, a.dialogId, a.first().id, b.first().date, b.dialogId, b.first().id));
         shown = posts;
-        loading = false;
+        updated = false;
+        unreadCount = -1;
         generation++;
         controller.setPosition(FOLDER_ID, null);
         save();
-        getNotificationCenter().postNotificationName(NotificationCenter.feedRecommendationsUpdated);
     }
 
     /** Hidden posts do not take the places of others. */
@@ -829,7 +917,43 @@ public class FeedRecommendations extends BaseController {
         }
         if (changed) {
             save();
+            onUnreadChanged();
         }
+    }
+
+    /** All of them: the user is at the end, or has asked for it. */
+    void markAsRead() {
+        boolean changed = false;
+        for (int i = 0; shown != null && i < shown.size(); i++) {
+            changed |= !hidden.contains(shown.get(i).dialogId) && seen.put(shown.get(i).key(), shown.get(i).first().date) == null;
+        }
+        if (changed) {
+            save();
+            onUnreadChanged();
+        }
+    }
+
+    private void onUnreadChanged() {
+        unreadCount = -1;
+        getNotificationCenter().postNotificationName(NotificationCenter.feedUnreadUpdated);
+    }
+
+    void onFiltersChanged() {
+        unreadCount = -1;
+    }
+
+    /** Photos of an album count one by one, as in any chat. */
+    int getUnreadCount() {
+        if (unreadCount < 0) {
+            unreadCount = 0;
+            for (int i = 0; shown != null && i < shown.size(); i++) {
+                final Post post = shown.get(i);
+                if (!hidden.contains(post.dialogId) && !isSeen(post) && !isFiltered(post)) {
+                    unreadCount += post.messages.size();
+                }
+            }
+        }
+        return unreadCount;
     }
 
     // hidden channels
@@ -842,12 +966,14 @@ public class FeedRecommendations extends BaseController {
     public ArrayList<FeedController.Pin> hideChannel(long dialogId) {
         hidden.add(dialogId);
         save();
+        onUnreadChanged();
         return controller.unpinChannel(FOLDER_ID, dialogId);
     }
 
     public void showChannel(long dialogId, ArrayList<FeedController.Pin> pins) {
         hidden.remove(dialogId);
         save();
+        onUnreadChanged();
         if (!pins.isEmpty()) {
             controller.restorePins(FOLDER_ID, pins);
         }

@@ -528,8 +528,8 @@ public class FilterCreateActivity extends BaseFragment {
             ));
         }
 
-        if (!creatingNew && !isFeed) {
-            items.add(ItemInner.asButton(0, LocaleController.getString(R.string.FilterDelete), true).whenClicked(this::deleteFolder));
+        if (!creatingNew) {
+            items.add(ItemInner.asButton(0, LocaleController.getString(isFeed ? R.string.FeedThemeDelete : R.string.FilterDelete), true).whenClicked(this::deleteFolder));
             items.add(ItemInner.asShadow(null));
         }
 
@@ -955,6 +955,20 @@ public class FilterCreateActivity extends BaseFragment {
     }
 
     private void deleteFolder(View view) {
+        if (isFeed) {
+            FeedSettingsActivity.showDeleteAlert(this, filter, () -> {
+                // the page of the theme goes together with it
+                if (getParentLayout() != null) {
+                    for (BaseFragment fragment : new ArrayList<>(getParentLayout().getFragmentStack())) {
+                        if (fragment instanceof FeedThemeActivity) {
+                            fragment.removeSelfFromStack();
+                        }
+                    }
+                }
+                finishFragment();
+            });
+            return;
+        }
         if (filter != null && filter.isChatlist()) {
             FolderBottomSheet.showForDeletion(this, filter.id, success -> {
                 finishFragment();

@@ -1,0 +1,40 @@
+package org.telegram.ui;
+
+import org.telegram.messenger.MessageObject;
+import org.telegram.messenger.Utilities;
+import org.telegram.tgnet.TLRPC;
+import org.telegram.ui.Stories.StoriesController;
+
+import java.util.ArrayList;
+
+/** What {@link org.telegram.ui.Components.SharedMediaLayout} shows for a theme of the feed, where a profile shows the media of its only chat. */
+public interface FeedMediaSource {
+
+    /**
+     * The next page of the media, new ones first. The answer always comes later, not from this call.
+     * @param type MEDIA_* of {@link org.telegram.messenger.MediaDataController}
+     */
+    void load(int type, Utilities.Callback2<ArrayList<MessageObject>, Boolean> onLoaded);
+
+    /** The next {@link #load} starts from the newest again. */
+    void reset(int type);
+
+    void search(int type, String query, Utilities.Callback<ArrayList<MessageObject>> onFound);
+
+    /** Whether the theme shows this new post; prepares it for the lists. */
+    boolean accepts(MessageObject messageObject);
+
+    StoriesController.StoriesList getStories();
+
+    /** The tab of the similar channels is opened. */
+    void loadSimilarChannels();
+
+    ArrayList<TLRPC.Chat> getSimilarChannels();
+
+    boolean isLoadingSimilarChannels();
+
+    /** The tabs, in the order of the user. */
+    ArrayList<Integer> getTabs();
+
+    void setTabs(ArrayList<Integer> tabs);
+}

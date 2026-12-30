@@ -724,6 +724,21 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         return result;
     }
 
+    /** At the folder of {@link FeedController#requestFolder}. */
+    public void openFeed() {
+        if (viewPager == null || fragmentView == null) {
+            setInitialPosition(POSITION_FEED);
+        } else if (viewPager.getCurrentPosition() == POSITION_FEED) {
+            final BaseFragment fragment = getCurrentVisibleFragment();
+            if (fragment instanceof FeedActivity) {
+                ((FeedActivity) fragment).openRequestedFolder();
+            }
+        } else {
+            selectTab(POSITION_FEED, true);
+            viewPager.scrollToPosition(POSITION_FEED);
+        }
+    }
+
     public DialogsActivity prepareDialogsActivity(Bundle bundle) {
         if (bundle == null) {
             bundle = new Bundle();

@@ -133,6 +133,10 @@ import java.util.regex.Pattern;
 import me.vkryl.core.BitwiseUtils;
 
 public class MessageObject {
+
+    /** Set for the media of a feed's theme: they are from many channels, and ids are unique only inside one. */
+    public int feedMediaKey;
+
     private static final int MESSAGE_ID_RESERVED_BITS_MASK = 0x70000000;
     private static final int MESSAGE_ID_EPHEMERAL_BITS_MASK = 0x60000000;
 

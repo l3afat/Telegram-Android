@@ -164,7 +164,7 @@ public class FeedSettingsActivity extends UniversalFragment {
         final boolean hidden = isHidden(theme);
         ItemOptions.makeOptions(this, cell)
             .add(R.drawable.msg_customize, getString(R.string.FeedThemeSettings), () -> openThemeSettings(this, theme))
-            .addIf(recommendations, hidden ? R.drawable.msg_archive_show : R.drawable.msg_archive_hide, getString(hidden ? R.string.FeedThemeShow : R.string.FeedThemeHide), () -> {
+            .addIf(recommendations, hidden ? R.drawable.msg_stories_views : R.drawable.msg_archive_hide, getString(hidden ? R.string.FeedThemeShow : R.string.FeedThemeHide), () -> {
                 getFeed().setRecommendationsEnabled(hidden);
                 listView.adapter.update(true);
             })

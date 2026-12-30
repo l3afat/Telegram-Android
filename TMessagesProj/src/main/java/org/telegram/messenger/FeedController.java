@@ -1,5 +1,18 @@
 package org.telegram.messenger;
 
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.BitmapShader;
+import android.graphics.Canvas;
+import android.graphics.Matrix;
+import android.graphics.Paint;
+import android.graphics.Shader;
+import android.graphics.drawable.Drawable;
+import androidx.core.content.pm.ShortcutInfoCompat;
+import androidx.core.content.pm.ShortcutManagerCompat;
+import androidx.core.graphics.drawable.IconCompat;
+import org.telegram.ui.Components.SharedMediaLayout;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.text.TextUtils;
@@ -43,6 +56,7 @@ public class FeedController extends BaseController implements NotificationCenter
     private static final String KEY_MAIN_FOLDER = "main_folder";
     private static final String KEY_RECOMMENDATIONS_PLACE = "recommendations_place";
     private static final String KEY_COUNTER = "counter";
+    private static final String KEY_MEDIA_TABS = "media_tabs";
 
     /** Which folder the feed opens at: one of these or a folder's id. */
     public static final int MAIN_LAST_OPENED = 0;
@@ -170,15 +184,21 @@ public class FeedController extends BaseController implements NotificationCenter
             getNotificationCenter().addObserver(this, NotificationCenter.replaceMessagesObjects);
             loadChats();
             reconcile();
+            if (ForegroundDetector.getInstance() == null || ForegroundDetector.getInstance().isForeground()) {
+                recommendations.startChecking();
+            }
             if (ForegroundDetector.getInstance() != null) {
                 ForegroundDetector.getInstance().addListener(new ForegroundDetector.Listener() {
                     @Override
                     public void onBecameForeground() {
                         checkFilters();
+                        recommendations.startChecking();
                     }
 
                     @Override
-                    public void onBecameBackground() {}
+                    public void onBecameBackground() {
+                        recommendations.stopChecking();
+                    }
                 });
             }
         });
@@ -526,6 +546,80 @@ public class FeedController extends BaseController implements NotificationCenter
         }
     }
 
+    /** On the home screen, as the ones of the chats: opens the feed at this folder. */
+    public void installShortcut(MessagesController.DialogFilter folder) {
+        try {
+            final Intent intent = new Intent(ApplicationLoader.applicationContext, OpenChatReceiver.class);
+            intent.putExtra("feedFolder", folder.id);
+            intent.putExtra("currentAccount", currentAccount);
+            intent.setAction("com.tmessages.openchat_feed" + folder.id);
+            intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP);
+
+            final int size = AndroidUtilities.dp(58);
+            final Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+            final Canvas canvas = new Canvas(bitmap);
+            final File photo = getFolderPhoto(folder.id);
+            final Bitmap photoBitmap = photo != null ? BitmapFactory.decodeFile(photo.getAbsolutePath()) : null;
+            if (photoBitmap != null) {
+                final float scale = size / (float) Math.min(photoBitmap.getWidth(), photoBitmap.getHeight());
+                final Matrix matrix = new Matrix();
+                matrix.setScale(scale, scale);
+                matrix.postTranslate((size - photoBitmap.getWidth() * scale) / 2f, (size - photoBitmap.getHeight() * scale) / 2f);
+                final BitmapShader shader = new BitmapShader(photoBitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+                shader.setLocalMatrix(matrix);
+                final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+                paint.setShader(shader);
+                canvas.drawCircle(size / 2f, size / 2f, size / 2f, paint);
+            } else {
+                final AvatarDrawable avatarDrawable = new AvatarDrawable();
+                setFolderAvatar(avatarDrawable, folder.id, folder.name);
+                avatarDrawable.setBounds(0, 0, size, size);
+                avatarDrawable.draw(canvas);
+            }
+            final Drawable logo = ApplicationLoader.applicationContext.getResources().getDrawable(R.drawable.book_logo);
+            final int logoSize = AndroidUtilities.dp(15);
+            final int logoLeft = size - logoSize - AndroidUtilities.dp(2);
+            logo.setBounds(logoLeft, logoLeft, logoLeft + logoSize, logoLeft + logoSize);
+            logo.draw(canvas);
+
+            ShortcutManagerCompat.requestPinShortcut(ApplicationLoader.applicationContext,
+                new ShortcutInfoCompat.Builder(ApplicationLoader.applicationContext, "feed_" + currentAccount + "_" + folder.id)
+                    .setShortLabel(folder.name)
+                    .setIntent(intent)
+                    .setIcon(IconCompat.createWithBitmap(bitmap))
+                    .build(), null);
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+    }
+
+    // the tabs with the media on the pages of the folders, in one order for all of them
+
+    private static final int[] MEDIA_TABS = {
+        SharedMediaLayout.TAB_STORIES, SharedMediaLayout.TAB_PHOTOVIDEO, SharedMediaLayout.TAB_FILES, SharedMediaLayout.TAB_LINKS,
+        SharedMediaLayout.TAB_AUDIO, SharedMediaLayout.TAB_VOICE, SharedMediaLayout.TAB_GIF, SharedMediaLayout.TAB_RECOMMENDED_CHANNELS
+    };
+
+    public ArrayList<Integer> getMediaTabs() {
+        final ArrayList<Integer> tabs = new ArrayList<>();
+        for (int tab : MEDIA_TABS) {
+            tabs.add(tab);
+        }
+        final ArrayList<Integer> result = new ArrayList<>();
+        for (String id : getPreferences().getString(KEY_MEDIA_TABS, "").split(",")) {
+            final Integer tab = Utilities.parseInt(id);
+            if (!id.isEmpty() && tabs.remove(tab)) {
+                result.add(tab);
+            }
+        }
+        result.addAll(tabs);
+        return result;
+    }
+
+    public void setMediaTabs(ArrayList<Integer> tabs) {
+        getPreferences().edit().putString(KEY_MEDIA_TABS, TextUtils.join(",", tabs)).apply();
+    }
+
     public void onFoldersReordered() {
         saveFolders();
         getNotificationCenter().postNotificationName(NotificationCenter.feedFoldersUpdated);
@@ -678,9 +772,26 @@ public class FeedController extends BaseController implements NotificationCenter
         }
     }
 
+    private int requestedFolderId;
+
+    /** From a shortcut: the next time the feed is opened at this folder. */
+    public void requestFolder(int id) {
+        requestedFolderId = id;
+    }
+
+    public boolean isFolderRequested() {
+        return requestedFolderId != 0;
+    }
+
+    public void onRequestedFolderOpened() {
+        requestedFolderId = 0;
+    }
+
     /** The user comes to the feed: it opens at the main folder. */
     public void openMainFolder() {
-        if (getFolder(mainFolder) != null) {
+        if (requestedFolderId != 0 && getFolder(requestedFolderId) != null) {
+            setOpenedFolderId(requestedFolderId);
+        } else if (getFolder(mainFolder) != null) {
             setOpenedFolderId(mainFolder);
         }
     }
@@ -788,6 +899,10 @@ public class FeedController extends BaseController implements NotificationCenter
 
     /** "Mark all as read" in the feed: the posts are read, and stay in the feed. */
     public void markFolderAsRead(int folderId) {
+        if (folderId == FeedRecommendations.FOLDER_ID) {
+            recommendations.markAsRead();
+            return;
+        }
         final ArrayList<Long> dialogIds = getChannels(folderId);
         for (int i = 0; i < dialogIds.size(); i++) {
             final TLRPC.Dialog dialog = getMessagesController().dialogs_dict.get(dialogIds.get(i));
@@ -799,6 +914,10 @@ public class FeedController extends BaseController implements NotificationCenter
 
     /** The user is at the end of the feed: nothing in it is unread. */
     public void onEndReached(int folderId) {
+        if (folderId == FeedRecommendations.FOLDER_ID) {
+            recommendations.markAsRead();
+            return;
+        }
         final ArrayList<Long> dialogIds = getChannels(folderId);
         for (int i = 0; i < dialogIds.size(); i++) {
             final TLRPC.Dialog dialog = getMessagesController().dialogs_dict.get(dialogIds.get(i));
@@ -883,7 +1002,7 @@ public class FeedController extends BaseController implements NotificationCenter
 
     public int getFolderUnreadCount(int folderId) {
         if (folderId == FeedRecommendations.FOLDER_ID) {
-            return 0;
+            return hasRecommendations() ? recommendations.getUnreadCount() : 0;
         }
         int count = 0;
         for (long dialogId : getChannels(folderId)) {
@@ -892,7 +1011,7 @@ public class FeedController extends BaseController implements NotificationCenter
         return count;
     }
 
-    /** A channel in several folders counts once, as the folder that hides the fewest of its posts shows it. */
+    /** Without the recommendations. A channel in several folders counts once, as the folder that hides the fewest of its posts shows it. */
     public int getUnreadCount() {
         int count = 0;
         for (int i = 0; i < channels.size(); i++) {
@@ -1298,6 +1417,7 @@ public class FeedController extends BaseController implements NotificationCenter
 
     void onFiltersChanged() {
         saveFilters();
+        recommendations.onFiltersChanged();
         checkFiltersAgain();
         getNotificationCenter().postNotificationName(NotificationCenter.feedFiltersUpdated);
         getNotificationCenter().postNotificationName(NotificationCenter.feedUnreadUpdated);

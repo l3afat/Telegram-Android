@@ -3484,7 +3484,7 @@ public class ChatActivity extends BaseFragment implements
             return;
         }
         showFeedPanels(true);
-        if (isRecommendations() || FeedController.getInstance(currentAccount).getFolderUnreadCount(feedFolderId) == 0) {
+        if (FeedController.getInstance(currentAccount).getFolderUnreadCount(feedFolderId) == 0) {
             return;
         }
         if (!feedLoader.hasNewer()) {
