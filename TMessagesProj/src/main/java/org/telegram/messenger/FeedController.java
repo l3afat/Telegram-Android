@@ -34,6 +34,7 @@ import org.telegram.ui.Components.BackupImageView;
 import org.telegram.ui.Components.ForegroundDetector;
 
 import java.io.File;
+import java.io.FileOutputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -89,6 +90,8 @@ public class FeedController extends BaseController implements NotificationCenter
 
         /** Added before Telegram told about its posts, so the boundary is not known yet: the channel waits outside the feed. */
         boolean pending;
+        /** Taken from a copy of the themes: what was read since then is still a part of the feed. */
+        boolean restored;
 
         // not stored
         int lastReadMax = -1;
@@ -110,7 +113,7 @@ public class FeedController extends BaseController implements NotificationCenter
                 if (i > 0) sb.append(',');
                 sb.append(hidden.get(i)[0]).append('-').append(hidden.get(i)[1]);
             }
-            sb.append(';').append(pending ? 1 : 0);
+            sb.append(';').append(pending ? 1 : restored ? 2 : 0);
             return sb.toString();
         }
 
@@ -128,6 +131,7 @@ public class FeedController extends BaseController implements NotificationCenter
             }
             channel.dropOldest();
             channel.pending = parts.length > 4 ? "1".equals(parts[4]) : channel.boundary == 0 && channel.known == 0;
+            channel.restored = parts.length > 4 && "2".equals(parts[4]);
             return channel;
         }
 
@@ -168,10 +172,12 @@ public class FeedController extends BaseController implements NotificationCenter
     private final SparseArray<ArrayList<Pin>> pins = new SparseArray<>();
     private final HashSet<Long> requestedDialogs = new HashSet<>();
     private final FeedRecommendations recommendations;
+    private final FeedBackup backup;
 
     private FeedController(int num) {
         super(num);
         recommendations = new FeedRecommendations(this, num);
+        backup = new FeedBackup(this, num);
         load();
         AndroidUtilities.runOnUIThread(() -> {
             getNotificationCenter().addObserver(this, NotificationCenter.updateInterfaces);
@@ -186,6 +192,7 @@ public class FeedController extends BaseController implements NotificationCenter
             reconcile();
             if (ForegroundDetector.getInstance() == null || ForegroundDetector.getInstance().isForeground()) {
                 recommendations.startChecking();
+                backup.startChecking();
             }
             if (ForegroundDetector.getInstance() != null) {
                 ForegroundDetector.getInstance().addListener(new ForegroundDetector.Listener() {
@@ -193,11 +200,13 @@ public class FeedController extends BaseController implements NotificationCenter
                     public void onBecameForeground() {
                         checkFilters();
                         recommendations.startChecking();
+                        backup.startChecking();
                     }
 
                     @Override
                     public void onBecameBackground() {
                         recommendations.stopChecking();
+                        backup.stopChecking();
                     }
                 });
             }
@@ -258,26 +267,11 @@ public class FeedController extends BaseController implements NotificationCenter
                 final JSONArray array = new JSONArray(json);
                 for (int i = 0; i < array.length(); i++) {
                     final JSONObject object = array.getJSONObject(i);
-                    final MessagesController.DialogFilter folder = new MessagesController.DialogFilter();
-                    folder.id = object.getInt("id");
-                    folder.name = object.getString("name");
-                    folder.color = object.optInt("color", -1);
-                    folder.title_noanimate = object.optBoolean("noanimate");
+                    final MessagesController.DialogFilter folder = parseFolder(object);
                     folder.order = i;
                     final String photo = object.optString("photo");
                     if (!photo.isEmpty()) {
                         photos.put(folder.id, photo);
-                    }
-                    final JSONArray entities = object.optJSONArray("entities");
-                    if (entities != null) {
-                        for (int a = 0; a < entities.length(); a++) {
-                            final SerializedData data = new SerializedData(Base64.decode(entities.getString(a), Base64.NO_WRAP));
-                            final TLRPC.MessageEntity entity = TLRPC.MessageEntity.TLdeserialize(data, data.readInt32(false), false);
-                            data.cleanup();
-                            if (entity != null) {
-                                folder.entities.add(entity);
-                            }
-                        }
                     }
                     final JSONArray ids = object.getJSONArray("channels");
                     for (int a = 0; a < ids.length(); a++) {
@@ -300,34 +294,59 @@ public class FeedController extends BaseController implements NotificationCenter
         }
     }
 
+    /** Without its photo and channels. */
+    private static MessagesController.DialogFilter parseFolder(JSONObject object) throws Exception {
+        final MessagesController.DialogFilter folder = new MessagesController.DialogFilter();
+        folder.id = object.getInt("id");
+        folder.name = object.getString("name");
+        folder.color = object.optInt("color", -1);
+        folder.title_noanimate = object.optBoolean("noanimate");
+        final JSONArray entities = object.optJSONArray("entities");
+        if (entities != null) {
+            for (int a = 0; a < entities.length(); a++) {
+                final SerializedData data = new SerializedData(Base64.decode(entities.getString(a), Base64.NO_WRAP));
+                final TLRPC.MessageEntity entity = TLRPC.MessageEntity.TLdeserialize(data, data.readInt32(false), false);
+                data.cleanup();
+                if (entity != null) {
+                    folder.entities.add(entity);
+                }
+            }
+        }
+        return folder;
+    }
+
+    private JSONArray serializeFolders() throws Exception {
+        final JSONArray array = new JSONArray();
+        for (int i = 0; i < folders.size(); i++) {
+            final MessagesController.DialogFilter folder = folders.get(i);
+            folder.order = i;
+            final JSONObject object = new JSONObject();
+            object.put("id", folder.id);
+            object.put("name", folder.name);
+            object.put("color", folder.color);
+            object.put("noanimate", folder.title_noanimate);
+            object.put("photo", photos.get(folder.id));
+            final JSONArray entities = new JSONArray();
+            for (TLRPC.MessageEntity entity : folder.entities) {
+                final SerializedData data = new SerializedData();
+                entity.serializeToStream(data);
+                entities.put(Base64.encodeToString(data.toByteArray(), Base64.NO_WRAP));
+                data.cleanup();
+            }
+            object.put("entities", entities);
+            final JSONArray ids = new JSONArray();
+            for (long dialogId : folder.alwaysShow) {
+                ids.put(dialogId);
+            }
+            object.put("channels", ids);
+            array.put(object);
+        }
+        return array;
+    }
+
     private void saveFolders() {
         try {
-            final JSONArray array = new JSONArray();
-            for (int i = 0; i < folders.size(); i++) {
-                final MessagesController.DialogFilter folder = folders.get(i);
-                folder.order = i;
-                final JSONObject object = new JSONObject();
-                object.put("id", folder.id);
-                object.put("name", folder.name);
-                object.put("color", folder.color);
-                object.put("noanimate", folder.title_noanimate);
-                object.put("photo", photos.get(folder.id));
-                final JSONArray entities = new JSONArray();
-                for (TLRPC.MessageEntity entity : folder.entities) {
-                    final SerializedData data = new SerializedData();
-                    entity.serializeToStream(data);
-                    entities.put(Base64.encodeToString(data.toByteArray(), Base64.NO_WRAP));
-                    data.cleanup();
-                }
-                object.put("entities", entities);
-                final JSONArray ids = new JSONArray();
-                for (long dialogId : folder.alwaysShow) {
-                    ids.put(dialogId);
-                }
-                object.put("channels", ids);
-                array.put(object);
-            }
-            getPreferences().edit().putString(KEY_FOLDERS, array.toString()).apply();
+            getPreferences().edit().putString(KEY_FOLDERS, serializeFolders().toString()).apply();
         } catch (Exception e) {
             FileLog.e(e);
         }
@@ -358,6 +377,7 @@ public class FeedController extends BaseController implements NotificationCenter
             pins.clear();
             checkedPins.clear();
             recommendations.clear();
+            backup.clear();
             getNotificationCenter().postNotificationName(NotificationCenter.feedFoldersUpdated);
         });
     }
@@ -483,6 +503,211 @@ public class FeedController extends BaseController implements NotificationCenter
         }
         deletePhoto(folder.id);
         onFoldersChanged();
+    }
+
+    // a copy of the themes, see FeedBackup
+
+    public FeedBackup getBackup() {
+        return backup;
+    }
+
+    static int getThemesCount(JSONObject json) throws Exception {
+        final JSONArray array = json.getJSONArray("themes");
+        int count = 0;
+        for (int i = 0; i < array.length(); i++) {
+            if (array.getJSONObject(i).getInt("id") != FeedRecommendations.FOLDER_ID) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /** Everything that the user has set. */
+    JSONObject exportThemes() throws Exception {
+        final JSONObject json = new JSONObject();
+        json.put("themes", serializeFolders());
+        json.put("filters", new JSONObject(filters.save()));
+        json.put("pins", serializePins());
+        json.put("main", mainFolder);
+        json.put("recommendationsPlace", recommendationsPlace);
+        json.put("counter", counterEnabled);
+        json.put("tabs", getPreferences().getString(KEY_MEDIA_TABS, ""));
+        final ArrayList<Long> hidden = recommendations.getHidden();
+        Collections.sort(hidden);
+        json.put("hiddenRecommendations", new JSONArray(hidden));
+        return json;
+    }
+
+    /** What is needed to find the channels again, and where the feed's part of each begins. */
+    JSONArray exportChannels() throws Exception {
+        final HashSet<Long> ids = new HashSet<>(getPinnedChannels(FeedRecommendations.FOLDER_ID));
+        for (int i = 0; i < channels.size(); i++) {
+            ids.add(channels.keyAt(i));
+        }
+        final JSONArray array = new JSONArray();
+        for (long dialogId : ids) {
+            final TLRPC.Chat chat = getMessagesController().getChat(-dialogId);
+            final JSONObject object = new JSONObject();
+            object.put("id", dialogId);
+            object.put("hash", chat != null ? chat.access_hash : 0);
+            if (chat != null) {
+                object.put("title", chat.title);
+            }
+            final Channel channel = channels.get(dialogId);
+            if (channel != null && !channel.pending) {
+                object.put("state", channel.serialize());
+            }
+            array.put(object);
+        }
+        return array;
+    }
+
+    /** @return the number of the channels that are left out, null if the copy is broken: then nothing is changed */
+    @Nullable
+    Integer importThemes(JSONObject json, boolean replace) {
+        final ArrayList<MessagesController.DialogFilter> added = new ArrayList<>();
+        /* The id in the copy to the id here. */
+        final HashMap<Integer, Integer> ids = new HashMap<>();
+        final HashMap<Integer, byte[]> pictures = new HashMap<>();
+        final ArrayList<Channel> restored = new ArrayList<>();
+        final HashMap<Integer, ArrayList<Pin>> restoredPins = new HashMap<>();
+        final HashSet<Long> hidden = new HashSet<>();
+        final HashSet<Long> skipped = new HashSet<>();
+        final JSONObject filtersJson;
+        try {
+            // everything is read before anything is changed
+            final JSONArray peers = json.getJSONArray("peers");
+            final HashSet<Long> available = backup.getAvailable(peers);
+            final JSONArray themes = json.getJSONArray("themes");
+            final JSONObject photosJson = json.getJSONObject("photos");
+            int newId = getNewFolderId();
+            for (int i = 0; i < themes.length(); i++) {
+                final MessagesController.DialogFilter folder = parseFolder(themes.getJSONObject(i));
+                final int savedId = folder.id;
+                final JSONArray channelIds = themes.getJSONObject(i).getJSONArray("channels");
+                for (int a = 0; a < channelIds.length(); a++) {
+                    final long dialogId = channelIds.getLong(a);
+                    if (available.contains(dialogId)) {
+                        folder.alwaysShow.add(dialogId);
+                    } else {
+                        skipped.add(dialogId);
+                    }
+                }
+                if (!replace) {
+                    if (savedId == FeedRecommendations.FOLDER_ID ? hasRecommendations() : hasSameFolder(folder)) {
+                        continue;
+                    }
+                    if (savedId != FeedRecommendations.FOLDER_ID) {
+                        folder.id = newId++;
+                    }
+                }
+                ids.put(savedId, folder.id);
+                added.add(folder);
+                final String picture = photosJson.optString(Integer.toString(savedId));
+                if (!picture.isEmpty()) {
+                    pictures.put(folder.id, Base64.decode(picture, Base64.NO_WRAP));
+                }
+            }
+            filtersJson = json.getJSONObject("filters");
+            new FeedFilters(this).parse(filtersJson, null);
+            for (int i = 0; i < peers.length(); i++) {
+                final JSONObject peer = peers.getJSONObject(i);
+                final long dialogId = peer.getLong("id");
+                if (available.contains(dialogId) && channels.indexOfKey(dialogId) < 0 && peer.has("state")) {
+                    final Channel channel = Channel.parse(dialogId, peer.getString("state"));
+                    channel.restored = true;
+                    restored.add(channel);
+                }
+            }
+            final JSONArray pinsJson = json.getJSONArray("pins");
+            for (int i = 0; i < pinsJson.length(); i++) {
+                final JSONObject object = pinsJson.getJSONObject(i);
+                final int savedId = object.getInt("folder");
+                final Integer folderId = savedId == FeedRecommendations.FOLDER_ID ? (Integer) savedId : ids.get(savedId);
+                if (folderId != null) {
+                    ArrayList<Pin> list = restoredPins.get(folderId);
+                    if (list == null) {
+                        restoredPins.put(folderId, list = new ArrayList<>());
+                    }
+                    list.add(parsePin(object));
+                }
+            }
+            final JSONArray hiddenJson = json.getJSONArray("hiddenRecommendations");
+            for (int i = 0; i < hiddenJson.length(); i++) {
+                hidden.add(hiddenJson.getLong(i));
+            }
+        } catch (Exception e) {
+            FileLog.e(e);
+            return null;
+        }
+
+        if (replace) {
+            for (int i = photos.size() - 1; i >= 0; i--) {
+                deletePhoto(photos.keyAt(i));
+            }
+            folders.clear();
+            positions.clear();
+            pins.clear();
+            filters.clear();
+        }
+        folders.addAll(added);
+        for (HashMap.Entry<Integer, byte[]> entry : pictures.entrySet()) {
+            final String name = entry.getKey() + "_" + System.currentTimeMillis() + ".jpg";
+            try (FileOutputStream stream = new FileOutputStream(new File(getPhotosDir(), name))) {
+                stream.write(entry.getValue());
+                photos.put(entry.getKey(), name);
+            } catch (Exception e) {
+                FileLog.e(e);
+            }
+        }
+        final HashSet<Long> used = new HashSet<>();
+        for (int i = 0; i < folders.size(); i++) {
+            used.addAll(folders.get(i).alwaysShow);
+        }
+        for (Channel channel : restored) {
+            if (used.contains(channel.dialogId)) {
+                channels.put(channel.dialogId, channel);
+                requestedDialogs.remove(channel.dialogId);
+                saveChannel(channel);
+            }
+        }
+        try {
+            filters.parse(filtersJson, replace ? null : ids);
+        } catch (Exception e) {
+            FileLog.e(e); // it was read above
+        }
+        saveFilters();
+        recommendations.setHidden(hidden, replace);
+        for (HashMap.Entry<Integer, ArrayList<Pin>> entry : restoredPins.entrySet()) {
+            for (Pin pin : entry.getValue()) {
+                if (canPin(entry.getKey(), pin.dialogId)) {
+                    addPin(entry.getKey(), pin);
+                }
+            }
+        }
+        savePins();
+        if (replace) {
+            setRecommendationsPlace(json.optInt("recommendationsPlace"));
+            final int main = json.optInt("main", MAIN_LAST_OPENED);
+            setMainFolder(getFolder(main) != null ? main : MAIN_LAST_OPENED);
+            getPreferences().edit().putString(KEY_MEDIA_TABS, json.optString("tabs")).apply();
+            setCounterEnabled(json.optBoolean("counter", true));
+        }
+        onFoldersChanged();
+        reconcile();
+        getNotificationCenter().postNotificationName(NotificationCenter.feedPinsUpdated);
+        getNotificationCenter().postNotificationName(NotificationCenter.feedFiltersUpdated);
+        return skipped.size();
+    }
+
+    /** Adding a copy to the themes that it was made of does not double them. */
+    private boolean hasSameFolder(MessagesController.DialogFilter folder) {
+        for (MessagesController.DialogFilter other : folders) {
+            if (other.id != FeedRecommendations.FOLDER_ID && TextUtils.equals(other.name, folder.name) && new HashSet<>(other.alwaysShow).equals(new HashSet<>(folder.alwaysShow))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // the photos of the folders, they are only on this device
@@ -993,6 +1218,15 @@ public class FeedController extends BaseController implements NotificationCenter
             return;
         }
         final int readMax = getReadMax(channel.dialogId);
+        if (channel.restored) {
+            channel.restored = false;
+            channel.known = Math.max(channel.known, readMax);
+            channel.oldUnread = readMax < channel.boundary ? channel.oldUnread : 0;
+            channel.lastReadMax = readMax;
+            channel.lastUnread = dialog.unread_count;
+            saveChannel(channel);
+            return;
+        }
         if (channel.lastReadMax >= 0 && readMax > channel.lastReadMax && channel.oldUnread > 0) {
             channel.oldUnread = Math.max(0, channel.oldUnread - Math.max(0, channel.lastUnread - dialog.unread_count));
             saveChannel(channel);
@@ -1115,26 +1349,34 @@ public class FeedController extends BaseController implements NotificationCenter
             final JSONObject object = array.getJSONObject(i);
             final int folderId = object.getInt("folder");
             if (getFolder(folderId) != null || folderId == FeedRecommendations.FOLDER_ID) {
-                addPin(folderId, new Pin(object.getLong("dialog"), object.getInt("id"), object.getInt("date"), object.optLong("group")));
+                addPin(folderId, parsePin(object));
             }
         }
     }
 
+    private static Pin parsePin(JSONObject object) throws Exception {
+        return new Pin(object.getLong("dialog"), object.getInt("id"), object.getInt("date"), object.optLong("group"));
+    }
+
+    private JSONArray serializePins() throws Exception {
+        final JSONArray array = new JSONArray();
+        for (int i = 0; i < pins.size(); i++) {
+            for (Pin pin : pins.valueAt(i)) {
+                final JSONObject object = new JSONObject();
+                object.put("folder", pins.keyAt(i));
+                object.put("dialog", pin.dialogId);
+                object.put("id", pin.messageId);
+                object.put("date", pin.date);
+                object.put("group", pin.groupId);
+                array.put(object);
+            }
+        }
+        return array;
+    }
+
     private void savePins() {
         try {
-            final JSONArray array = new JSONArray();
-            for (int i = 0; i < pins.size(); i++) {
-                for (Pin pin : pins.valueAt(i)) {
-                    final JSONObject object = new JSONObject();
-                    object.put("folder", pins.keyAt(i));
-                    object.put("dialog", pin.dialogId);
-                    object.put("id", pin.messageId);
-                    object.put("date", pin.date);
-                    object.put("group", pin.groupId);
-                    array.put(object);
-                }
-            }
-            getPreferences().edit().putString(KEY_PINS, array.toString()).apply();
+            getPreferences().edit().putString(KEY_PINS, serializePins().toString()).apply();
         } catch (Exception e) {
             FileLog.e(e);
         }

@@ -16,6 +16,7 @@ import org.telegram.tgnet.tl.TL_keyboard;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.Map;
 import java.util.Locale;
 
 /**
@@ -310,31 +311,43 @@ public class FeedFilters {
             return;
         }
         try {
-            final JSONObject object = new JSONObject(json);
-            common = Rules.load(object.getJSONArray("common"));
-            final JSONArray array = object.getJSONArray("folders");
-            for (int i = 0; i < array.length(); i++) {
-                final JSONObject folderObject = array.getJSONObject(i);
-                final Folder folder = getFolder(folderObject.getInt("id"));
-                folder.own = folderObject.getBoolean("own");
-                if (folderObject.has("rules")) {
-                    folder.rules = Rules.load(folderObject.getJSONArray("rules"));
-                }
-                final JSONArray frozenArray = folderObject.getJSONArray("frozen");
-                for (int a = 0; a < frozenArray.length(); a++) {
-                    final JSONObject frozenObject = frozenArray.getJSONObject(a);
-                    final Frozen frozen = new Frozen(frozenObject.getInt("type"), Rule.load(frozenObject.getJSONObject("rule")));
-                    final JSONObject until = frozenObject.getJSONObject("until");
-                    final Iterator<String> keys = until.keys();
-                    while (keys.hasNext()) {
-                        final String key = keys.next();
-                        frozen.until.put(Long.parseLong(key), until.getInt(key));
-                    }
-                    folder.frozen.add(frozen);
-                }
-            }
+            parse(new JSONObject(json), null);
         } catch (Exception e) {
             FileLog.e(e);
+        }
+    }
+
+    /** @param ids to add the rules of these folders to the present ones: the id in json to the id of the folder here; the common rules stay */
+    void parse(JSONObject object, @Nullable Map<Integer, Integer> ids) throws JSONException {
+        final Rules newCommon = Rules.load(object.getJSONArray("common"));
+        if (ids == null) {
+            common = newCommon;
+        }
+        final JSONArray array = object.getJSONArray("folders");
+        for (int i = 0; i < array.length(); i++) {
+            final JSONObject folderObject = array.getJSONObject(i);
+            final int savedId = folderObject.getInt("id");
+            if (ids != null && !ids.containsKey(savedId)) {
+                continue;
+            }
+            final Folder folder = getFolder(ids != null ? ids.get(savedId) : savedId);
+            folder.frozen.clear();
+            folder.own = folderObject.getBoolean("own");
+            if (folderObject.has("rules")) {
+                folder.rules = Rules.load(folderObject.getJSONArray("rules"));
+            }
+            final JSONArray frozenArray = folderObject.getJSONArray("frozen");
+            for (int a = 0; a < frozenArray.length(); a++) {
+                final JSONObject frozenObject = frozenArray.getJSONObject(a);
+                final Frozen frozen = new Frozen(frozenObject.getInt("type"), Rule.load(frozenObject.getJSONObject("rule")));
+                final JSONObject until = frozenObject.getJSONObject("until");
+                final Iterator<String> keys = until.keys();
+                while (keys.hasNext()) {
+                    final String key = keys.next();
+                    frozen.until.put(Long.parseLong(key), until.getInt(key));
+                }
+                folder.frozen.add(frozen);
+            }
         }
     }
 

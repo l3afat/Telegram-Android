@@ -962,6 +962,22 @@ public class FeedRecommendations extends BaseController {
         return hidden.contains(dialogId);
     }
 
+    ArrayList<Long> getHidden() {
+        return new ArrayList<>(hidden);
+    }
+
+    /** From a copy of the themes. */
+    void setHidden(HashSet<Long> dialogIds, boolean replace) {
+        if (replace) {
+            hidden.clear();
+        }
+        hidden.addAll(dialogIds);
+        save();
+        onUnreadChanged();
+        generation++;
+        getNotificationCenter().postNotificationName(NotificationCenter.feedRecommendationsUpdated);
+    }
+
     /** @return the pins that are gone together with the channel, for {@link #showChannel} */
     public ArrayList<FeedController.Pin> hideChannel(long dialogId) {
         hidden.add(dialogId);

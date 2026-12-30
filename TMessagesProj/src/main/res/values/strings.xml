@@ -12260,4 +12260,23 @@
     <string name="FeedRecommendationsEmpty">Новых рекомендаций пока нет.</string>
     <string name="FeedRecommendationsFailed">Не удалось загрузить рекомендации. Проверьте подключение к интернету.</string>
     <string name="FeedRecommendationsNoChannels">Добавьте каналы в темы ленты, и здесь появятся посты похожих на них каналов.</string>
+    <string name="FeedBackup">Сохранение тем</string>
+    <string name="FeedBackupSave">Сохранить темы</string>
+    <string name="FeedBackupLoad">Загрузить темы</string>
+    <string name="FeedBackupAuto">Сохранять автоматически</string>
+    <string name="FeedBackupInfo">Темы сохраняются файлом в «Избранное» вместе с фото, каналами, фильтрами и закреплёнными постами. Автоматически файл обновляется раз в день, если что-то изменилось.</string>
+    <string name="FeedBackupLast">Последнее сохранение: %1$s.</string>
+    <string name="FeedBackupCaption">Темы ленты: %1$d. Из этого файла их можно загрузить обратно в настройках ленты.</string>
+    <string name="FeedBackupSaved">Темы сохранены в «Избранное».</string>
+    <string name="FeedBackupSaveFailed">Не удалось сохранить темы. Проверьте подключение к интернету и попробуйте ещё раз.</string>
+    <string name="FeedBackupNothing">Сохранять пока нечего: в ленте нет тем.</string>
+    <string name="FeedBackupNotFound">В «Избранном» нет сохранённых тем.</string>
+    <string name="FeedBackupLoadFailed">Не удалось загрузить темы. Проверьте подключение к интернету и попробуйте ещё раз.</string>
+    <string name="FeedBackupFound">Сохранение: %1$s, тем: %2$d. Загрузить его?</string>
+    <string name="FeedBackupFoundChoose">Сохранение: %1$s, тем: %2$d. Заменить им текущие темы или добавить темы к текущим?</string>
+    <string name="FeedBackupLoadButton">Загрузить</string>
+    <string name="FeedBackupReplace">Заменить</string>
+    <string name="FeedBackupAdd">Добавить</string>
+    <string name="FeedBackupLoaded">Темы загружены.</string>
+    <string name="FeedBackupLoadedWithout">Темы загружены. Каналов, на которые вы не подписаны, пропущено: %1$d.</string>
 </resources>

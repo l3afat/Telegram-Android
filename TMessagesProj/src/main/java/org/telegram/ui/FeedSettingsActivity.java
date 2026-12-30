@@ -1,6 +1,7 @@
 package org.telegram.ui;
 
 import static org.telegram.messenger.AndroidUtilities.dp;
+import static org.telegram.messenger.LocaleController.formatString;
 import static org.telegram.messenger.LocaleController.getString;
 
 import android.content.Context;
@@ -17,6 +18,8 @@ import android.widget.ImageView;
 import android.widget.TextView;
 
 import org.telegram.messenger.Emoji;
+import org.telegram.messenger.FeedBackup;
+import org.telegram.messenger.FeedBackupStorage;
 import org.telegram.messenger.FeedController;
 import org.telegram.messenger.FeedFilters;
 import org.telegram.messenger.FeedRecommendations;
@@ -24,6 +27,7 @@ import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.R;
+import org.telegram.messenger.Utilities;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleTextView;
@@ -32,6 +36,7 @@ import org.telegram.ui.ActionBar.ThemeBind;
 import org.telegram.ui.Cells.TextCell;
 import org.telegram.ui.Components.AlertsCreator;
 import org.telegram.ui.Components.AnimatedEmojiDrawable;
+import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.CombinedDrawable;
 import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
@@ -50,6 +55,9 @@ public class FeedSettingsActivity extends UniversalFragment {
     private static final int ID_CREATE_THEME = 2;
     private static final int ID_MAIN_THEME = 3;
     private static final int ID_COUNTER = 4;
+    private static final int ID_SAVE = 5;
+    private static final int ID_LOAD = 6;
+    private static final int ID_SAVE_AUTO = 7;
 
     private Drawable addIcon;
 
@@ -129,6 +137,13 @@ public class FeedSettingsActivity extends UniversalFragment {
 
         items.add(UItem.asButtonCheck(ID_COUNTER, getString(R.string.FeedCounter), getString(R.string.FeedCounterInfo)).setChecked(getFeed().isCounterEnabled()));
         items.add(UItem.asShadow(null));
+
+        final int lastTime = getFeed().getBackup().getLastTime();
+        items.add(UItem.asHeader(getString(R.string.FeedBackup)));
+        items.add(UItem.asButton(ID_SAVE, getString(R.string.FeedBackupSave)));
+        items.add(UItem.asButton(ID_LOAD, getString(R.string.FeedBackupLoad)));
+        items.add(UItem.asCheck(ID_SAVE_AUTO, getString(R.string.FeedBackupAuto)).setChecked(getFeed().getBackup().isAutomatic()));
+        items.add(UItem.asShadow(getString(R.string.FeedBackupInfo) + (lastTime != 0 ? "\n\n" + formatString(R.string.FeedBackupLast, LocaleController.formatDateTime(lastTime, true)) : "")));
     }
 
     /** Only the recommendations can be hidden. */
@@ -155,7 +170,111 @@ public class FeedSettingsActivity extends UniversalFragment {
         } else if (item.id == ID_COUNTER) {
             getFeed().setCounterEnabled(!getFeed().isCounterEnabled());
             listView.adapter.update(true);
+        } else if (item.id == ID_SAVE_AUTO) {
+            getFeed().getBackup().setAutomatic(!getFeed().getBackup().isAutomatic());
+            listView.adapter.update(true);
+        } else if (item.id == ID_SAVE) {
+            saveThemes();
+        } else if (item.id == ID_LOAD) {
+            chooseCopy();
         }
+    }
+
+    // a copy of the themes
+
+    private AlertDialog progressDialog;
+
+    /** @return a wrapper that closes the progress, and does nothing if the user has closed it before */
+    private <T> Utilities.Callback<T> withProgress(Utilities.Callback<T> done) {
+        final AlertDialog dialog = new AlertDialog(getParentActivity(), AlertDialog.ALERT_TYPE_SPINNER, getResourceProvider());
+        final boolean[] cancelled = new boolean[1];
+        dialog.setOnCancelListener(d -> {
+            cancelled[0] = true;
+            progressDialog = null;
+            getFeed().getBackup().cancelRestore();
+        });
+        dialog.showDelayed(300);
+        progressDialog = dialog;
+        return result -> {
+            dialog.dismiss();
+            if (progressDialog == dialog) {
+                progressDialog = null;
+            }
+            if (!cancelled[0] && getParentActivity() != null && fragmentView != null) {
+                done.run(result);
+            }
+        };
+    }
+
+    private void showResult(boolean success, CharSequence text) {
+        BulletinFactory.of(this).createSimpleBulletin(success ? R.raw.contact_check : R.raw.error, text, 3).show();
+    }
+
+    private void saveThemes() {
+        if (getParentActivity() == null || progressDialog != null) {
+            return;
+        }
+        if (getFeed().getOwnFolders().isEmpty()) {
+            showResult(false, getString(R.string.FeedBackupNothing));
+            return;
+        }
+        getFeed().getBackup().save(withProgress(success -> {
+            showResult(success, getString(success ? R.string.FeedBackupSaved : R.string.FeedBackupSaveFailed));
+            listView.adapter.update(true);
+        }));
+    }
+
+    private void chooseCopy() {
+        if (getParentActivity() == null || progressDialog != null) {
+            return;
+        }
+        getFeed().getBackup().list(withProgress(copies -> {
+            if (copies == null) {
+                showResult(false, getString(R.string.FeedBackupLoadFailed));
+            } else if (copies.isEmpty()) {
+                showResult(false, getString(R.string.FeedBackupNotFound));
+            } else if (copies.size() == 1) {
+                loadCopy(copies.get(0));
+            } else {
+                final String[] names = new String[copies.size()];
+                for (int i = 0; i < names.length; i++) {
+                    names[i] = LocaleController.formatDateTime(copies.get(i).date, true);
+                }
+                showDialog(AlertsCreator.createSingleChoiceDialog(getParentActivity(), names, getString(R.string.FeedBackupLoad), -1, (dialog, which) -> loadCopy(copies.get(which))));
+            }
+        }));
+    }
+
+    private void loadCopy(FeedBackupStorage.Copy copy) {
+        getFeed().getBackup().load(copy, withProgress(content -> {
+            if (content == null) {
+                showResult(false, getString(R.string.FeedBackupLoadFailed));
+                return;
+            }
+            final boolean empty = getFeed().getOwnFolders().isEmpty();
+            final AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity(), getResourceProvider());
+            builder.setTitle(getString(R.string.FeedBackupLoad));
+            builder.setMessage(formatString(empty ? R.string.FeedBackupFound : R.string.FeedBackupFoundChoose, LocaleController.formatDateTime(content.date, true), content.themesCount));
+            builder.setPositiveButton(getString(empty ? R.string.FeedBackupLoadButton : R.string.FeedBackupReplace), (dialog, which) -> restore(content, true));
+            if (empty) {
+                builder.setNegativeButton(getString(R.string.Cancel), null);
+            } else {
+                builder.setNegativeButton(getString(R.string.FeedBackupAdd), (dialog, which) -> restore(content, false));
+                builder.setNeutralButton(getString(R.string.Cancel), null);
+            }
+            showDialog(builder.create());
+        }));
+    }
+
+    private void restore(FeedBackup.Content content, boolean replace) {
+        getFeed().getBackup().restore(content, replace, withProgress(skipped -> {
+            if (skipped < 0) {
+                showResult(false, getString(R.string.FeedBackupLoadFailed));
+            } else {
+                showResult(true, skipped > 0 ? formatString(R.string.FeedBackupLoadedWithout, skipped) : getString(R.string.FeedBackupLoaded));
+            }
+            listView.adapter.update(true);
+        }));
     }
 
     private void openOptions(ThemeCell cell) {
