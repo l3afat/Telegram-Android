@@ -9076,7 +9076,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                 if (AndroidUtilities.isTablet()) {
                     backgroundWidth = Math.min(AndroidUtilities.getMinTabletSide() - dp(50 + (isSideMenued ? ChatActivity.SIDE_MENU_WIDTH : drawAvatar ? 52 : getCompactAvatarColumnDp())), dp(270));
                 } else {
-                    backgroundWidth = Math.min(getParentWidth() - dp(50 + (isSideMenued ? ChatActivity.SIDE_MENU_WIDTH : drawAvatar ? 52 : getCompactAvatarColumnDp())), dp(270));
+                    backgroundWidth = getFeedWidth(messageObject, getParentWidth() - dp(50 + (isSideMenued ? ChatActivity.SIDE_MENU_WIDTH : drawAvatar ? 52 : getCompactAvatarColumnDp())), dp(270));
                 }
                 availableTimeWidth = backgroundWidth - dp(31);
 
@@ -9478,7 +9478,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                         if (AndroidUtilities.isTablet()) {
                             backgroundWidth = Math.min(AndroidUtilities.getMinTabletSide() - dp(50 + (isSideMenued ? ChatActivity.SIDE_MENU_WIDTH : drawAvatar ? 52 : getCompactAvatarColumnDp())), dp(252 + 37));
                         } else {
-                            backgroundWidth = Math.min(getParentWidth() - dp(59 + (isSideMenued ? ChatActivity.SIDE_MENU_WIDTH : drawAvatar ? 52 : getCompactAvatarColumnDp())), dp(252 + 37));
+                            backgroundWidth = getFeedWidth(messageObject, getParentWidth() - dp(59 + (isSideMenued ? ChatActivity.SIDE_MENU_WIDTH : drawAvatar ? 52 : getCompactAvatarColumnDp())), dp(252 + 37)) + (messageObject.isFeedWide() ? dp(9) : 0);
                         }
                         backgroundWidth -= dp(4);
                         if (checkNeedDrawShareButton(messageObject)) {
@@ -9528,7 +9528,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                         if (AndroidUtilities.isTablet()) {
                             backgroundWidth = Math.min(AndroidUtilities.getMinTabletSide() - dp(50 + (isSideMenued ? ChatActivity.SIDE_MENU_WIDTH : drawAvatar ? 52 : getCompactAvatarColumnDp())), dp(252 + 37));
                         } else {
-                            backgroundWidth = Math.min(getParentWidth() - dp(50 + (isSideMenued ? ChatActivity.SIDE_MENU_WIDTH : drawAvatar ? 52 : getCompactAvatarColumnDp())), dp(252 + 37));
+                            backgroundWidth = getFeedWidth(messageObject, getParentWidth() - dp(50 + (isSideMenued ? ChatActivity.SIDE_MENU_WIDTH : drawAvatar ? 52 : getCompactAvatarColumnDp())), dp(252 + 37));
                         }
                         backgroundWidth -= dp(4);
                         if (checkNeedDrawShareButton(messageObject)) {
@@ -9562,7 +9562,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                         if (AndroidUtilities.isTablet()) {
                             backgroundWidth = Math.min(AndroidUtilities.getMinTabletSide() - dp(50 + (isSideMenued ? ChatActivity.SIDE_MENU_WIDTH : drawAvatar ? 52 : getCompactAvatarColumnDp())), dp(252 + 37));
                         } else {
-                            backgroundWidth = Math.min(getParentWidth() - dp(50 + (isSideMenued ? ChatActivity.SIDE_MENU_WIDTH : drawAvatar ? 52 : getCompactAvatarColumnDp())), dp(252 + 37));
+                            backgroundWidth = getFeedWidth(messageObject, getParentWidth() - dp(50 + (isSideMenued ? ChatActivity.SIDE_MENU_WIDTH : drawAvatar ? 52 : getCompactAvatarColumnDp())), dp(252 + 37));
                         }
                         backgroundWidth -= dp(4);
                         if (checkNeedDrawShareButton(messageObject)) {
@@ -9830,12 +9830,12 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                             photoWidth = (int) (AndroidUtilities.getMinTabletSide() * 0.7f);
                         } else {
                             if (
-                                currentPhotoObject != null && (
+                                (
                                     messageObject.type == MessageObject.TYPE_PHOTO ||
                                     messageObject.type == MessageObject.TYPE_EXTENDED_MEDIA_PREVIEW ||
                                     messageObject.type == MessageObject.TYPE_VIDEO ||
                                     messageObject.type == MessageObject.TYPE_GIF
-                                ) && currentPhotoObject.w >= currentPhotoObject.h
+                                ) && (messageObject.isFeedWide() || currentPhotoObject != null && currentPhotoObject.w >= currentPhotoObject.h)
                             ) {
                                 photoWidth = Math.min(getParentWidth(), AndroidUtilities.displaySize.y) - dp(64 + (checkNeedDrawShareButton(messageObject) ? 10 : 0)) + messageObject.getFeedWideExtra();
                                 useFullWidth = true;
@@ -9865,6 +9865,10 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                     if (useFullWidth && isCompactLayout()) {
                         photoWidth = getCompactContentWidth();
                         photoHeight = photoWidth + dp(100);
+                    }
+                    if (useFullWidth && messageObject.isFeedWide()) {
+                        // vertical media up to 9:16 are shown whole while they fit in the screen, what is higher is cropped
+                        photoHeight = Math.max(photoWidth + dp(100), Math.min(photoWidth * 16 / 9, AndroidUtilities.displaySize.y - dp(200)));
                     }
 
                     boolean needQualityPreview = false;
@@ -9975,6 +9979,9 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
 
                     if (w == 0 || h == 0) {
                         w = h = dp(150);
+                    }
+                    if (useFullWidth && messageObject.isFeedWide()) {
+                        w = photoWidth;
                     }
                     if (messageObject.type == MessageObject.TYPE_VIDEO) {
                         if (w < infoWidth + dp(16 + 24)) {
@@ -12060,7 +12067,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
             if (!hasLinkPreview) {
                 String timeString = AndroidUtilities.formatLongDuration((int) duration);
                 int w = (int) Math.ceil(Theme.chat_audioTimePaint.measureText(timeString));
-                backgroundWidth = Math.min(maxWidth, minSize + w);
+                backgroundWidth = messageObject.isFeedWide() ? maxWidth : Math.min(maxWidth, minSize + w);
             }
             seekBarWaveform.setMessageObject(messageObject);
             return 0;
@@ -12187,6 +12194,11 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
         }
     }
 
+    /** @param limit is not for wide posts of the feed */
+    int getFeedWidth(MessageObject messageObject, int width, int limit) {
+        return messageObject.isFeedWide() ? width + messageObject.getFeedWideExtra() : Math.min(width, limit);
+    }
+
     private void calcBackgroundWidth(int maxWidth, int timeMore, int maxChildWidth) {
         if (currentMessageObject.isSponsored()) {
             backgroundWidth = maxChildWidth + dp(31);
@@ -12253,6 +12265,11 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
         if (isCompactIn()) {
             // there is no bubble: span exactly the text width so time, labels and reply end 12dp from the edge
             backgroundWidth = maxWidth + dp(31);
+        }
+        if (currentMessageObject.isFeedWide() && !currentMessageObject.shouldDrawWithoutBackground() && !currentMessageObject.isGiveawayOrGiveawayResults()) {
+            // short texts are as wide as long ones; the text of an article has its own, wider limit
+            final int wideWidth = currentMessageObject.getMaxMessageTextWidth() + dp(31) - (currentMessageObject.type == MessageObject.TYPE_ARTICLE ? dp(40) - currentMessageObject.getFeedWideExtra() : 0);
+            backgroundWidth = Math.max(backgroundWidth, wideWidth);
         }
     }
 
@@ -19945,7 +19962,26 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
         }
     }
 
+    /** For {@link FeedPostPreviewCell}: what has no animation of its own when it comes, goes or moves. */
+    float feedCommentAlpha = 1f, feedSideButtonAlpha = 1f, feedTimeOffsetY;
+
+    /** How much higher the time is because of the comment button under it. */
+    int getFeedTimeShift() {
+        if (!drawCommentButton || isCompactTimeInName() || isCompactTimeAfterText()) {
+            return 0;
+        }
+        return isCompactLayout() ? getCommentButtonHeight() : dp(shouldDrawTimeOnMedia() ? 41.3f : 43);
+    }
+
     public void drawSideButton(Canvas canvas) {
+        if (feedSideButtonAlpha < 1f) {
+            if (feedSideButtonAlpha > 0f) {
+                canvas.saveLayerAlpha(0, 0, getWidth(), getHeight(), (int) (255 * feedSideButtonAlpha));
+                drawSideButton(canvas, false);
+                canvas.restore();
+            }
+            return;
+        }
         drawSideButton(canvas, false);
     }
 
@@ -21762,6 +21798,17 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
     }
 
     public void drawCommentLayout(Canvas canvas, float alpha) {
+        if (feedCommentAlpha < 1f) {
+            final float commentAlpha = feedCommentAlpha;
+            if (commentAlpha > 0f) {
+                feedCommentAlpha = 1f;
+                canvas.saveLayerAlpha(0, 0, getWidth(), getHeight() + Math.max(0, transitionParams.deltaBottom), (int) (255 * commentAlpha));
+                drawCommentLayout(canvas, alpha);
+                canvas.restore();
+                feedCommentAlpha = commentAlpha;
+            }
+            return;
+        }
         if (isCompactLayout()) {
             drawCompactCommentRow(canvas);
             return;
@@ -22434,7 +22481,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                 }
             }
         } else if (transitionParams.animateBackgroundBoundsInner && currentBackgroundDrawable != null && currentMessagesGroup == null || transitionParams.animateMediaAbove && currentMessagesGroup == null) {
-            int bottomoffset = (drawCommentButton && commentButtonRect != null ? commentButtonRect.height() : 0) + (reactionsLayoutInBubble != null && !reactionsLayoutInBubble.isSmall ? reactionsLayoutInBubble.height : 0);
+            int bottomoffset = currentMessageObject.feedPreview ? 0 : (drawCommentButton && commentButtonRect != null ? commentButtonRect.height() : 0) + (reactionsLayoutInBubble != null && !reactionsLayoutInBubble.isSmall ? reactionsLayoutInBubble.height : 0);
             if (isCompactLayout()) {
                 // no bubble: the caption spans the chat, wider than the media's background
                 canvas.clipRect(
