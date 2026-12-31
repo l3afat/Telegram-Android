@@ -1,6 +1,6 @@
-name: Delete old source archives
+name: Delete old builds
 
-# Keeps the source archives of the newest builds and deletes the older ones. APKs are never touched.
+# Keeps the APK and the source archives of the newest builds and deletes those of the older ones.
 on:
   workflow_call:
     inputs:
@@ -31,9 +31,9 @@ jobs:
           jq -r --argjson keep "$KEEP" '
             [ .[] | select(.draft and (.tag_name | test("^build-[0-9]+$")))
               | {n: (.tag_name | ltrimstr("build-") | tonumber),
-                 zips: [.assets[] | select(.name | test("^telegram-.*-sources.*\\.zip$"))]}
-              | select(.zips | length > 0) ]
-            | sort_by(-.n) | .[$keep:][] | .n as $n | .zips[] | "\($n) \(.id) \(.name)"' releases.json > old.txt
+                 files: [.assets[] | select(.name | test("^telegram-.*(-sources.*\\.zip|\\.apk)$"))]}
+              | select(.files | length > 0) ]
+            | sort_by(-.n) | .[$keep:][] | .n as $n | .files[] | "\($n) \(.id) \(.name)"' releases.json > old.txt
           while read -r n id name; do
             echo "build $n: $name"
             gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$id"
