@@ -83,7 +83,12 @@ jobs:
           git restore .
           test -z "$(git status --porcelain --untracked-files=no --ignore-submodules=all)"
           grep -q 'APP_ID = 4;' TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
-          git ls-files --recurse-submodules | zip -qy -@ "out/telegram-$VERSION-sources.zip"
+          # Two archives: GitHub takes files of less than 2 GiB. Both unpack into the same folder.
+          media=TMessagesProj_Modules/media/
+          git ls-files --recurse-submodules > "$RUNNER_TEMP/files"
+          grep -v "^$media" "$RUNNER_TEMP/files" | zip -qy -@ "out/telegram-$VERSION-sources-1.zip"
+          grep "^$media" "$RUNNER_TEMP/files" | zip -qy -@ "out/telegram-$VERSION-sources-2-media.zip"
+          test -z "$(find out -size +2147483647c)"
           ls -lh out
 
       # A draft is visible only to those who can push to the repository. A workflow artifact of a public repository
