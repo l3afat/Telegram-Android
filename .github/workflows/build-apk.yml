@@ -5,6 +5,9 @@ on:
   push:
     branches:
       - 'claude/**'
+    # A change of the workflows alone starts no build (and cancels none).
+    paths-ignore:
+      - '.github/workflows/**'
 
 permissions:
   contents: write
@@ -101,3 +104,9 @@ jobs:
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft \
             --title "Telegram $VERSION, build $GITHUB_RUN_NUMBER" \
             --notes "Commit $GITHUB_SHA"
+
+  clean:
+    needs: build
+    uses: ./.github/workflows/clean-sources.yml
+    with:
+      keep: 4

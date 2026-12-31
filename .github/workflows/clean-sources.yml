@@ -1,0 +1,40 @@
+name: Delete old source archives
+
+# Keeps the source archives of the newest builds and deletes the older ones. APKs are never touched.
+on:
+  workflow_call:
+    inputs:
+      keep:
+        type: number
+        required: true
+  push:
+    branches:
+      - 'claude/**'
+    paths:
+      - .github/workflows/clean-sources.yml
+
+permissions:
+  contents: write
+
+jobs:
+  clean:
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          # The new build and three before it; without a new build just three.
+          KEEP: ${{ inputs.keep || 3 }}
+        run: |
+          set -euo pipefail
+          [[ "$KEEP" =~ ^[1-9][0-9]*$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" > releases.json
+          jq -r --argjson keep "$KEEP" '
+            [ .[] | select(.draft and (.tag_name | test("^build-[0-9]+$")))
+              | {n: (.tag_name | ltrimstr("build-") | tonumber),
+                 zips: [.assets[] | select(.name | test("^telegram-.*-sources.*\\.zip$"))]}
+              | select(.zips | length > 0) ]
+            | sort_by(-.n) | .[$keep:][] | .n as $n | .zips[] | "\($n) \(.id) \(.name)"' releases.json > old.txt
+          while read -r n id name; do
+            echo "build $n: $name"
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$id"
+          done < old.txt
