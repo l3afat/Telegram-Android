@@ -562,7 +562,7 @@ public class FeedThemeActivity extends ProfileActivity implements FeedMediaSourc
         final ArrayList<Integer> tabs = getController().getMediaTabs(themeId);
         tabs.removeAll(emptyTabs);
         if (tabs.isEmpty()) {
-            tabs.add(SharedMediaLayout.TAB_PHOTOVIDEO); // it says that there is nothing
+            tabs.add(isRecommendations() ? SharedMediaLayout.TAB_RECOMMENDED_CHANNELS : SharedMediaLayout.TAB_PHOTOVIDEO); // it says that there is nothing
         }
         return tabs;
     }

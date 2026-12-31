@@ -1551,6 +1551,9 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
     }
 
     private void updateFeedTabs() {
+        if (isFeedTabsReordering()) {
+            return; // after it
+        }
         final ArrayList<Integer> tabs = getFeed().getTabs();
         if (!tabs.equals(scrollSlidingTextTabStrip.getTabIds())) {
             final SparseArray<View> cache = scrollSlidingTextTabStrip.removeTabs();
@@ -5160,12 +5163,15 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
     public static final int REORDER_DONE_BUTTON_ID = 0x5EED_0D0E;
     private SimpleActionBarDoneButton reorderDoneButton;
 
-    /** The order is saved after each move. */
+    /** As with the folders of the chats. */
     public void setFeedTabsReordering(boolean reordering) {
         if (scrollSlidingTextTabStrip.isReordering() == reordering) {
             return;
         }
         scrollSlidingTextTabStrip.setReorderingByHold(reordering);
+        if (!reordering) {
+            onFeedTabsChanged();
+        }
         setReorderSaveShown(reordering);
         updateOptionsSearch();
         onReorderingChanged();

@@ -917,7 +917,7 @@ public class FeedController extends BaseController implements NotificationCenter
     public ArrayList<Integer> getMediaTabs(int folderId) {
         final ArrayList<Integer> tabs = new ArrayList<>();
         for (int tab : MEDIA_TABS) {
-            if (tab != SharedMediaLayout.TAB_STORIES || folderId != FeedRecommendations.FOLDER_ID) {
+            if (tab == SharedMediaLayout.TAB_RECOMMENDED_CHANNELS || folderId != FeedRecommendations.FOLDER_ID) {
                 tabs.add(tab);
             }
         }

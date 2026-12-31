@@ -300,7 +300,7 @@ public class FeedRecommendationsSettingsActivity extends UniversalFragment {
 
         private void setValue(int value) {
             this.value = value;
-            valueTextView.setText(formatString(value < 5 ? R.string.FeedRecommendationsCountFew : R.string.FeedRecommendationsCountMany, value));
+            valueTextView.setText(formatString(R.string.FeedRecommendationsCountValue, value));
         }
 
         void set(int value, boolean divider, Utilities.Callback<Integer> whenChosen) {

@@ -7,6 +7,7 @@ import org.telegram.messenger.FeedBackup;
 import org.telegram.messenger.FeedController;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
+import org.telegram.messenger.time.FastDateFormat;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.Components.BulletinFactory;
@@ -23,9 +24,10 @@ class FeedDataRestorer {
         backup = FeedController.getInstance(fragment.getCurrentAccount()).getBackup();
     }
 
-    /** "31 December 2026" */
+    /** "31 Dec 2026 at 10:53" */
     static String formatDate(int date) {
-        return LocaleController.getInstance().getChatFullDate().format(date * 1000L);
+        final LocaleController locale = LocaleController.getInstance();
+        return formatString(R.string.FeedBackupDate, FastDateFormat.getInstance("d MMM yyyy", locale.getCurrentLocale()).format(date * 1000L), locale.getFormatterDay().format(date * 1000L));
     }
 
     static String formatThemes(int count) {

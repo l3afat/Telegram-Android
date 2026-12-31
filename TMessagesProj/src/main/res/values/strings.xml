@@ -12269,6 +12269,7 @@
     <string name="FeedBackupRestoreButton">Восстановить</string>
     <string name="FeedBackupDecline">Не нужно</string>
     <string name="FeedBackupRestoreAlert">Текущие темы, закреплённые посты и настройки ленты заменятся сохранёнными от %1$s.</string>
+    <string name="FeedBackupDate">%1$s в %2$s</string>
     <string name="FeedBackupContents">от %1$s • %2$s, 0 плейлистов, история ленты, закрепленные посты, музыка и настройки.</string>
     <string name="FeedThemesOne">%1$d тема</string>
     <string name="FeedThemesFew">%1$d темы</string>
@@ -12286,8 +12287,7 @@
     <string name="FeedRecommendationsPopular">Популярные</string>
     <string name="FeedRecommendationsPopularInfo">Популярные — посты, у которых просмотров больше обычного для их канала.</string>
     <string name="FeedRecommendationsCount">С каждого канала</string>
-    <string name="FeedRecommendationsCountFew">по %1$d поста</string>
-    <string name="FeedRecommendationsCountMany">по %1$d постов</string>
+    <string name="FeedRecommendationsCountValue">до %1$d постов</string>
     <string name="FeedRecommendationsSources">На основе</string>
     <string name="FeedHiddenChannels">Скрытые каналы</string>
     <string name="FeedHiddenChannelsInfo">Эти каналы исключены из рекомендаций.</string>
