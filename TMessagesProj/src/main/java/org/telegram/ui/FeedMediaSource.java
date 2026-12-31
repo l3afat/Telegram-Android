@@ -1,5 +1,6 @@
 package org.telegram.ui;
 
+import org.telegram.tlgen.*;
 import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.Utilities;
 import org.telegram.tgnet.TLRPC;
@@ -41,7 +42,7 @@ public interface FeedMediaSource {
     /** The tab of the similar channels is opened. */
     void loadSimilarChannels();
 
-    ArrayList<TLRPC.Chat> getSimilarChannels();
+    ArrayList<TLGen_Chat> getSimilarChannels();
 
     boolean isLoadingSimilarChannels();
 

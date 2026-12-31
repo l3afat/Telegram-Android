@@ -1,5 +1,6 @@
 package org.telegram.ui;
 
+import org.telegram.tlgen.*;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.BaseController;
 import org.telegram.messenger.FeedController;
@@ -60,7 +61,7 @@ public class FeedMediaCalendar extends BaseController {
     public boolean loaded;
 
     private final int folderId;
-    private final TLRPC.MessagesFilter filter;
+    private final TLGen_MessagesFilter filter;
     private final int classGuid = ConnectionsManager.generateClassGuid();
     private final HashMap<Integer, Day> daysByDate = new HashMap<>();
     private final ArrayDeque<Channel> queue = new ArrayDeque<>();
@@ -70,7 +71,7 @@ public class FeedMediaCalendar extends BaseController {
     private boolean destroyed;
     private FeedMediaLoader localLoader;
 
-    public FeedMediaCalendar(int account, int folderId, TLRPC.MessagesFilter filter) {
+    public FeedMediaCalendar(int account, int folderId, TLGen_MessagesFilter filter) {
         super(account);
         this.folderId = folderId;
         this.filter = filter;
@@ -143,7 +144,7 @@ public class FeedMediaCalendar extends BaseController {
     }
 
     private void request(Channel channel) {
-        final TLRPC.TL_messages_getSearchResultsCalendar req = new TLRPC.TL_messages_getSearchResultsCalendar();
+        final TLMethod_messages_getSearchResultsCalendar req = new TLMethod_messages_getSearchResultsCalendar();
         req.peer = getMessagesController().getInputPeer(channel.dialogId);
         req.filter = filter;
         req.offset_id = channel.offsetId;
@@ -152,7 +153,7 @@ public class FeedMediaCalendar extends BaseController {
                 return;
             }
             requests--;
-            if (response instanceof TLRPC.TL_messages_searchResultsCalendar && addPage(channel, (TLRPC.TL_messages_searchResultsCalendar) response)) {
+            if (response instanceof TLGen_messages_SearchResultsCalendar && addPage(channel, (TLGen_messages_SearchResultsCalendar) response)) {
                 queue.addFirst(channel);
             }
             request();
@@ -161,13 +162,13 @@ public class FeedMediaCalendar extends BaseController {
     }
 
     /** @return whether there are older days to ask for */
-    private boolean addPage(Channel channel, TLRPC.TL_messages_searchResultsCalendar res) {
+    private boolean addPage(Channel channel, TLGen_messages_SearchResultsCalendar res) {
         getMessagesController().putUsers(res.users, false);
         getMessagesController().putChats(res.chats, false);
         final int boundary = FeedController.getInstance(currentAccount).getBoundary(channel.dialogId);
         boolean ended = res.periods.isEmpty() || res.messages.isEmpty();
         for (int i = 0; i < res.periods.size(); i++) {
-            final TLRPC.TL_searchResultsCalendarPeriod period = res.periods.get(i);
+            final TLGen_SearchResultsCalendarPeriod period = res.periods.get(i);
             if (period.max_msg_id <= boundary || period.date + DAY < FeedMediaLoader.FEED_START_DATE) {
                 ended = true;
                 continue;
@@ -237,13 +238,13 @@ public class FeedMediaCalendar extends BaseController {
 
     // the calendar screen: it expects the answer of the server for one chat
 
-    public TLRPC.TL_messages_searchResultsCalendar toServerResult() {
-        final TLRPC.TL_messages_searchResultsCalendar res = new TLRPC.TL_messages_searchResultsCalendar();
+    public TLGen_messages_SearchResultsCalendar toServerResult() {
+        final TLGen_messages_SearchResultsCalendar res = new TLGen_messages_SearchResultsCalendar();
         res.min_date = days.isEmpty() ? getConnectionsManager().getCurrentTime() : days.get(days.size() - 1).date + DAY / 2;
         for (int i = 0; i < days.size(); i++) {
             final Day day = days.get(i);
             if (day.message != null) {
-                final TLRPC.TL_searchResultsCalendarPeriod period = new TLRPC.TL_searchResultsCalendarPeriod();
+                final TLGen_SearchResultsCalendarPeriod period = new TLGen_SearchResultsCalendarPeriod();
                 period.date = day.date + DAY / 2;
                 period.count = day.count;
                 period.min_msg_id = period.max_msg_id = day.message.id;

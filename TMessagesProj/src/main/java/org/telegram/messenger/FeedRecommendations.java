@@ -1,5 +1,6 @@
 package org.telegram.messenger;
 
+import org.telegram.tlgen.*;
 import android.text.TextUtils;
 
 import androidx.annotation.Nullable;
@@ -8,6 +9,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.SerializedData;
+import org.telegram.tgnet.TLMethod;
 import org.telegram.tgnet.TLObject;
 import org.telegram.tgnet.TLRPC;
 
@@ -355,8 +357,8 @@ public class FeedRecommendations extends BaseController {
                     }
                 }
             }
-            final ArrayList<TLRPC.User> users = new ArrayList<>();
-            final ArrayList<TLRPC.Chat> chats = new ArrayList<>();
+            final ArrayList<TLGen_User> users = new ArrayList<>();
+            final ArrayList<TLGen_Chat> chats = new ArrayList<>();
             try {
                 final ArrayList<Long> usersToLoad = new ArrayList<>();
                 for (int i = 0; i < loaded.size(); i++) {
@@ -712,7 +714,7 @@ public class FeedRecommendations extends BaseController {
     }
 
     private boolean canRecommend(long dialogId) {
-        final TLRPC.Chat chat = getMessagesController().getChat(-dialogId);
+        final TLGen_Chat chat = getMessagesController().getChat(-dialogId);
         return ChatObject.isChannelAndNotMegaGroup(chat) && ChatObject.isNotInChat(chat) && !ChatObject.isKickedFromChat(chat) && !hidden.contains(dialogId);
     }
 
@@ -827,7 +829,7 @@ public class FeedRecommendations extends BaseController {
         }
     }
 
-    private void send(TLObject request, OnResponse onResponse) {
+    private void send(TLMethod<?> request, OnResponse onResponse) {
         final int requestSession = session;
         final int[] requestId = new int[1];
         requestId[0] = getConnectionsManager().sendRequest(request, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
@@ -888,15 +890,14 @@ public class FeedRecommendations extends BaseController {
         final int[] answers = new int[1];
         for (long source : getSourcesToAsk()) {
             ask(() -> {
-                final TLRPC.TL_channels_getChannelRecommendations req = new TLRPC.TL_channels_getChannelRecommendations();
-                req.flags |= 1;
+                final TLMethod_channels_getChannelRecommendations req = new TLMethod_channels_getChannelRecommendations();
                 req.channel = getMessagesController().getInputChannel(-source);
                 send(req, response -> {
-                    if (!(response instanceof TLRPC.messages_Chats)) {
+                    if (!(response instanceof TLGen_messages_Chats)) {
                         return;
                     }
                     answers[0]++;
-                    final ArrayList<TLRPC.Chat> chats = ((TLRPC.messages_Chats) response).chats;
+                    final ArrayList<TLGen_Chat> chats = ((TLGen_messages_Chats) response).chats;
                     getMessagesStorage().putUsersAndChats(null, chats, true, true);
                     getMessagesController().putChats(chats, false);
                     final ArrayList<Long> ids = new ArrayList<>();
@@ -988,14 +989,14 @@ public class FeedRecommendations extends BaseController {
         final long dialogId = next.poll();
         ask(() -> {
             final int limit = period > 3 ? LONG_HISTORY_LIMIT : HISTORY_LIMIT;
-            final TLRPC.TL_messages_getHistory req = new TLRPC.TL_messages_getHistory();
+            final TLMethod_messages_getHistory req = new TLMethod_messages_getHistory();
             req.peer = getMessagesController().getInputPeer(dialogId);
             req.limit = limit;
             send(req, response -> {
-                if (!(response instanceof TLRPC.messages_Messages)) {
+                if (!(response instanceof TLGen_messages_Messages)) {
                     return;
                 }
-                final TLRPC.messages_Messages history = (TLRPC.messages_Messages) response;
+                final TLGen_messages_Messages history = (TLGen_messages_Messages) response;
                 getMessagesStorage().putUsersAndChats(history.users, history.chats, true, true);
                 getMessagesController().putUsers(history.users, false);
                 getMessagesController().putChats(history.chats, false);

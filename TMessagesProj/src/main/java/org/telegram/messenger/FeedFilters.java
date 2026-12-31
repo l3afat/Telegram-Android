@@ -1,5 +1,6 @@
 package org.telegram.messenger;
 
+import org.telegram.tlgen.*;
 import android.text.TextUtils;
 import android.util.SparseArray;
 
@@ -423,11 +424,11 @@ public class FeedFilters {
             return MEDIA_POLL;
         } else if (media instanceof TLRPC.TL_messageMediaPaidMedia) {
             int kinds = 0;
-            for (TLRPC.MessageExtendedMedia extended : media.extended_media) {
-                if (extended instanceof TLRPC.TL_messageExtendedMedia) {
-                    kinds |= getMediaKinds(((TLRPC.TL_messageExtendedMedia) extended).media, inAlbum);
-                } else if (extended instanceof TLRPC.TL_messageExtendedMediaPreview) {
-                    kinds |= (((TLRPC.TL_messageExtendedMediaPreview) extended).flags & 4) != 0 ? MEDIA_VIDEO : MEDIA_PHOTO;
+            for (TLGen_MessageExtendedMedia extended : media.extended_media) {
+                if (extended instanceof TLGen_MessageExtendedMedia_messageExtendedMedia) {
+                    kinds |= getMediaKinds(((TLGen_MessageExtendedMedia_messageExtendedMedia) extended).media, inAlbum);
+                } else if (extended instanceof TLGen_MessageExtendedMedia_messageExtendedMediaPreview) {
+                    kinds |= (((TLGen_MessageExtendedMedia_messageExtendedMediaPreview) extended).flags & 4) != 0 ? MEDIA_VIDEO : MEDIA_PHOTO;
                 }
             }
             return kinds;
@@ -457,8 +458,8 @@ public class FeedFilters {
 
     /** A post of another channel. */
     private static boolean isRepost(MessageObject message) {
-        final TLRPC.MessageFwdHeader forward = message.messageOwner.fwd_from;
-        return forward != null && forward.from_id instanceof TLRPC.TL_peerChannel && -forward.from_id.channel_id != message.getDialogId();
+        final TLGen_MessageFwdHeader forward = message.messageOwner.fwd_from;
+        return forward != null && forward.from_id instanceof TLGen_Peer_peerChannel && -forward.from_id.channel_id != message.getDialogId();
     }
 
     /** Reactions and comments are not buttons of the post. */
@@ -476,7 +477,7 @@ public class FeedFilters {
     /** Links to the post's own channel and to its posts. */
     private void addChannelLinks(ArrayList<String> sites, long dialogId) {
         sites.add("t.me/c/" + -dialogId);
-        final TLRPC.Chat chat = controller.getMessagesController().getChat(-dialogId);
+        final TLGen_Chat chat = controller.getMessagesController().getChat(-dialogId);
         if (chat == null) {
             return;
         }
@@ -484,7 +485,7 @@ public class FeedFilters {
             addChannelLinks(sites, chat.username);
         }
         if (chat.usernames != null) {
-            for (TLRPC.TL_username username : chat.usernames) {
+            for (TLGen_Username username : chat.usernames) {
                 if (!TextUtils.isEmpty(username.username)) {
                     addChannelLinks(sites, username.username);
                 }
@@ -613,7 +614,7 @@ public class FeedFilters {
             text.append(message.messageOwner.message);
         }
         if (message.messageOwner.media instanceof TLRPC.TL_messageMediaPoll) {
-            final TLRPC.Poll poll = ((TLRPC.TL_messageMediaPoll) message.messageOwner.media).poll;
+            final TLGen_Poll poll = ((TLRPC.TL_messageMediaPoll) message.messageOwner.media).poll;
             text.append('\n').append(poll.question.text);
             for (TLRPC.PollAnswer answer : poll.answers) {
                 text.append('\n').append(answer.text.text);

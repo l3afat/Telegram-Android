@@ -1,5 +1,6 @@
 package org.telegram.messenger;
 
+import org.telegram.tlgen.*;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -238,7 +239,7 @@ public class FeedController extends BaseController implements NotificationCenter
             return;
         }
         getMessagesStorage().getStorageQueue().postRunnable(() -> {
-            final ArrayList<TLRPC.Chat> chats = getMessagesStorage().getChats(ids);
+            final ArrayList<TLGen_Chat> chats = getMessagesStorage().getChats(ids);
             AndroidUtilities.runOnUIThread(() -> {
                 getMessagesController().putChats(chats, true);
                 reconcile();
@@ -251,7 +252,7 @@ public class FeedController extends BaseController implements NotificationCenter
         if (!getMessagesController().dialogsLoaded || requestedDialogs.contains(dialogId)) {
             return;
         }
-        final TLRPC.Chat chat = getMessagesController().getChat(-dialogId);
+        final TLGen_Chat chat = getMessagesController().getChat(-dialogId);
         if (chat == null || ChatObject.isNotInChat(chat)) {
             return;
         }
@@ -607,7 +608,7 @@ public class FeedController extends BaseController implements NotificationCenter
         }
         final JSONArray array = new JSONArray();
         for (long dialogId : ids) {
-            final TLRPC.Chat chat = getMessagesController().getChat(-dialogId);
+            final TLGen_Chat chat = getMessagesController().getChat(-dialogId);
             final JSONObject object = new JSONObject();
             object.put("id", dialogId);
             object.put("hash", chat != null ? chat.access_hash : 0);
@@ -1048,7 +1049,7 @@ public class FeedController extends BaseController implements NotificationCenter
 
     private void setBoundary(Channel channel) {
         final long dialogId = channel.dialogId;
-        final TLRPC.Dialog dialog = getMessagesController().dialogs_dict.get(dialogId);
+        final TLGen_Dialog dialog = getMessagesController().dialogs_dict.get(dialogId);
         final int readMax = getReadMax(dialogId);
         int top = dialog != null ? dialog.top_message : 0;
         final ArrayList<MessageObject> topMessages = getMessagesController().dialogMessage.get(dialogId);
@@ -1067,7 +1068,7 @@ public class FeedController extends BaseController implements NotificationCenter
         channel.pending = false;
     }
 
-    public static boolean canAdd(TLRPC.Chat chat) {
+    public static boolean canAdd(TLGen_Chat chat) {
         return ChatObject.isChannelAndNotMegaGroup(chat) && !ChatObject.isNotInChat(chat);
     }
 
@@ -1084,7 +1085,7 @@ public class FeedController extends BaseController implements NotificationCenter
         if (folder != null) {
             for (long dialogId : folder.alwaysShow) {
                 final Channel channel = channels.get(dialogId);
-                final TLRPC.Chat chat = getMessagesController().getChat(-dialogId);
+                final TLGen_Chat chat = getMessagesController().getChat(-dialogId);
                 if (channel != null && channel.pending && (chat == null || !ChatObject.isNotInChat(chat))) {
                     return true;
                 }
@@ -1102,7 +1103,7 @@ public class FeedController extends BaseController implements NotificationCenter
         final MessagesController.DialogFilter folder = getFolder(folderId);
         if (folder != null) {
             for (long dialogId : folder.alwaysShow) {
-                final TLRPC.Chat chat = getMessagesController().getChat(-dialogId);
+                final TLGen_Chat chat = getMessagesController().getChat(-dialogId);
                 if (chat != null && !ChatObject.isNotInChat(chat) && channels.indexOfKey(dialogId) >= 0 && !channels.get(dialogId).pending) {
                     result.add(dialogId);
                 }
@@ -1257,7 +1258,7 @@ public class FeedController extends BaseController implements NotificationCenter
             channel.lastReadMax = maxId;
             saveChannel(channel);
         }
-        final TLRPC.Dialog dialog = getMessagesController().dialogs_dict.get(dialogId);
+        final TLGen_Dialog dialog = getMessagesController().dialogs_dict.get(dialogId);
         final boolean readNow = dialog != null && maxId >= dialog.top_message;
         getMessagesController().markDialogAsRead(dialogId, maxId, 0, maxDate, false, 0, Math.max(1, count), readNow, 0);
         if (dialog != null) {
@@ -1274,7 +1275,7 @@ public class FeedController extends BaseController implements NotificationCenter
         }
         final ArrayList<Long> dialogIds = getChannels(folderId);
         for (int i = 0; i < dialogIds.size(); i++) {
-            final TLRPC.Dialog dialog = getMessagesController().dialogs_dict.get(dialogIds.get(i));
+            final TLGen_Dialog dialog = getMessagesController().dialogs_dict.get(dialogIds.get(i));
             if (dialog != null && dialog.unread_count > 0 && dialog.top_message > 0) {
                 onPostsRead(folderId, dialog.id, dialog.top_message, dialog.last_message_date, dialog.unread_count);
             }
@@ -1289,7 +1290,7 @@ public class FeedController extends BaseController implements NotificationCenter
         }
         final ArrayList<Long> dialogIds = getChannels(folderId);
         for (int i = 0; i < dialogIds.size(); i++) {
-            final TLRPC.Dialog dialog = getMessagesController().dialogs_dict.get(dialogIds.get(i));
+            final TLGen_Dialog dialog = getMessagesController().dialogs_dict.get(dialogIds.get(i));
             if (dialog != null && dialog.top_message > 0 && getUnreadCount(folderId, dialog.id) > 0) {
                 onPostsRead(folderId, dialog.id, dialog.top_message, dialog.last_message_date, dialog.unread_count);
             }
@@ -1301,7 +1302,7 @@ public class FeedController extends BaseController implements NotificationCenter
         if (value != null && value == Integer.MAX_VALUE) {
             value = null; // "everything", it is not a post's id
         }
-        final TLRPC.Dialog dialog = getMessagesController().dialogs_dict.get(dialogId);
+        final TLGen_Dialog dialog = getMessagesController().dialogs_dict.get(dialogId);
         return Math.max(value != null ? value : 0, dialog != null ? dialog.read_inbox_max_id : 0);
     }
 
@@ -1314,7 +1315,7 @@ public class FeedController extends BaseController implements NotificationCenter
 
     /** Posts that became read without the feed were read in the channel, here or on another device: they leave the feed. */
     private void reconcile(Channel channel) {
-        final TLRPC.Dialog dialog = getMessagesController().dialogs_dict.get(channel.dialogId);
+        final TLGen_Dialog dialog = getMessagesController().dialogs_dict.get(channel.dialogId);
         if (dialog == null) {
             loadDialog(channel.dialogId);
             return;
@@ -1362,7 +1363,7 @@ public class FeedController extends BaseController implements NotificationCenter
 
     private int getUnreadCount(int folderId, long dialogId) {
         final Channel channel = channels.get(dialogId);
-        final TLRPC.Dialog dialog = getMessagesController().dialogs_dict.get(dialogId);
+        final TLGen_Dialog dialog = getMessagesController().dialogs_dict.get(dialogId);
         if (channel == null || channel.pending || dialog == null || ChatObject.isNotInChat(getMessagesController().getChat(-dialogId))) {
             return 0;
         }
@@ -1704,8 +1705,8 @@ public class FeedController extends BaseController implements NotificationCenter
         }
         getMessagesStorage().getStorageQueue().postRunnable(() -> {
             final ArrayList<TLRPC.Message> messages = new ArrayList<>();
-            final ArrayList<TLRPC.User> users = new ArrayList<>();
-            final ArrayList<TLRPC.Chat> chats = new ArrayList<>();
+            final ArrayList<TLGen_User> users = new ArrayList<>();
+            final ArrayList<TLGen_Chat> chats = new ArrayList<>();
             final ArrayList<Long> usersToLoad = new ArrayList<>();
             final ArrayList<Long> chatsToLoad = new ArrayList<>();
             SQLiteCursor cursor = null;
@@ -1765,17 +1766,17 @@ public class FeedController extends BaseController implements NotificationCenter
     }
 
     private void requestPins(long dialogId, ArrayList<Integer> messageIds) {
-        final TLRPC.TL_channels_getMessages req = new TLRPC.TL_channels_getMessages();
+        final TLMethod_channels_getMessages req = new TLMethod_channels_getMessages();
         req.channel = getMessagesController().getInputChannel(-dialogId);
-        req.id = messageIds;
+        req.id = MessagesController.getInputMessages(messageIds);
         getConnectionsManager().sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
-            if (!(response instanceof TLRPC.messages_Messages)) {
+            if (!(response instanceof TLGen_messages_Messages)) {
                 for (int i = 0; i < messageIds.size(); i++) {
                     checkedPins.remove(dialogId + "_" + messageIds.get(i)); // the next opening of the folder tries again
                 }
                 return;
             }
-            final TLRPC.messages_Messages result = (TLRPC.messages_Messages) response;
+            final TLGen_messages_Messages result = (TLGen_messages_Messages) response;
             getMessagesStorage().putUsersAndChats(result.users, result.chats, true, true);
             getMessagesController().putUsers(result.users, false);
             getMessagesController().putChats(result.chats, false);
@@ -1810,7 +1811,7 @@ public class FeedController extends BaseController implements NotificationCenter
     }
 
     public int getTopMessageId(long dialogId) {
-        final TLRPC.Dialog dialog = getMessagesController().dialogs_dict.get(dialogId);
+        final TLGen_Dialog dialog = getMessagesController().dialogs_dict.get(dialogId);
         return Math.max(dialog != null ? dialog.top_message : 0, topMessageIds.get(dialogId, 0));
     }
 
@@ -1863,7 +1864,7 @@ public class FeedController extends BaseController implements NotificationCenter
         }
         for (int i = 0; i < channels.size(); i++) {
             final Channel channel = channels.valueAt(i);
-            final TLRPC.Dialog dialog = getMessagesController().dialogs_dict.get(channel.dialogId);
+            final TLGen_Dialog dialog = getMessagesController().dialogs_dict.get(channel.dialogId);
             if (channel.pending || dialog == null || dialog.unread_count <= 0 || channel.filterCheckedCount >= FILTER_CHECK_LIMIT ||
                     dialog.top_message <= Math.max(channel.filterChecked, getReadBoundary(channel.dialogId)) || !hasFilters(channel.dialogId) ||
                     ChatObject.isNotInChat(getMessagesController().getChat(-channel.dialogId))) {

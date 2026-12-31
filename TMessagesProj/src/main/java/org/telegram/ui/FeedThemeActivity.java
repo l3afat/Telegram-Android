@@ -1,5 +1,6 @@
 package org.telegram.ui;
 
+import org.telegram.tlgen.*;
 import static org.telegram.messenger.LocaleController.formatPluralString;
 import static org.telegram.messenger.LocaleController.getString;
 
@@ -123,9 +124,9 @@ public class FeedThemeActivity extends ProfileActivity implements FeedMediaSourc
             return false;
         }
         final long chatId = FeedController.getThemeChatId(themeId);
-        TLRPC.Chat chat = getMessagesController().getChat(chatId);
+        TLGen_Chat chat = getMessagesController().getChat(chatId);
         if (chat == null) {
-            chat = new TLRPC.TL_channel();
+            chat = new TLGen_Chat_channel();
             chat.id = chatId;
             chat.access_hash = 1;
             chat.broadcast = true;
@@ -353,24 +354,24 @@ public class FeedThemeActivity extends ProfileActivity implements FeedMediaSourc
 
     // the media
 
-    private static TLRPC.MessagesFilter getFilter(int type) {
+    private static TLGen_MessagesFilter getFilter(int type) {
         switch (type) {
             case MediaDataController.MEDIA_FILE:
-                return new TLRPC.TL_inputMessagesFilterDocument();
+                return new TLGen_MessagesFilter_inputMessagesFilterDocument();
             case MediaDataController.MEDIA_AUDIO:
-                return new TLRPC.TL_inputMessagesFilterRoundVoice();
+                return new TLGen_MessagesFilter_inputMessagesFilterRoundVoice();
             case MediaDataController.MEDIA_URL:
-                return new TLRPC.TL_inputMessagesFilterUrl();
+                return new TLGen_MessagesFilter_inputMessagesFilterUrl();
             case MediaDataController.MEDIA_MUSIC:
-                return new TLRPC.TL_inputMessagesFilterMusic();
+                return new TLGen_MessagesFilter_inputMessagesFilterMusic();
             case MediaDataController.MEDIA_GIF:
-                return new TLRPC.TL_inputMessagesFilterGif();
+                return new TLGen_MessagesFilter_inputMessagesFilterGif();
             case MediaDataController.MEDIA_PHOTOS_ONLY:
-                return new TLRPC.TL_inputMessagesFilterPhotos();
+                return new TLGen_MessagesFilter_inputMessagesFilterPhotos();
             case MediaDataController.MEDIA_VIDEOS_ONLY:
-                return new TLRPC.TL_inputMessagesFilterVideo();
+                return new TLGen_MessagesFilter_inputMessagesFilterVideo();
             default:
-                return new TLRPC.TL_inputMessagesFilterPhotoVideo();
+                return new TLGen_MessagesFilter_inputMessagesFilterPhotoVideo();
         }
     }
 
@@ -661,7 +662,7 @@ public class FeedThemeActivity extends ProfileActivity implements FeedMediaSourc
     private final HashMap<Long, Float> similarScores = new HashMap<>();
     private final ArrayList<Long> similarFailed = new ArrayList<>();
     @Nullable
-    private ArrayList<TLRPC.Chat> similarChannels;
+    private ArrayList<TLGen_Chat> similarChannels;
     private boolean similarLoading;
     private int similarRetries;
     /** Seconds that Telegram has asked to wait. */
@@ -750,16 +751,15 @@ public class FeedThemeActivity extends ProfileActivity implements FeedMediaSourc
     }
 
     private void requestSimilarChannels(long dialogId) {
-        final TLRPC.TL_channels_getChannelRecommendations req = new TLRPC.TL_channels_getChannelRecommendations();
-        req.flags |= 1;
+        final TLMethod_channels_getChannelRecommendations req = new TLMethod_channels_getChannelRecommendations();
         req.channel = getMessagesController().getInputChannel(-dialogId);
         final int generation = similarGeneration;
         final int requestId = getConnectionsManager().sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
             if (generation != similarGeneration || similarRequested.remove(dialogId) == null) {
                 return;
             }
-            if (response instanceof TLRPC.messages_Chats) {
-                addSimilarChannels(getMessagesController().cacheChannelRecommendations(dialogId, (TLRPC.messages_Chats) response));
+            if (response instanceof TLGen_messages_Chats) {
+                addSimilarChannels(getMessagesController().cacheChannelRecommendations(dialogId, (TLGen_messages_Chats) response));
             } else {
                 similarFailed.add(dialogId);
                 if (error != null && error.text != null && error.text.startsWith("FLOOD_WAIT_")) {
@@ -786,8 +786,8 @@ public class FeedThemeActivity extends ProfileActivity implements FeedMediaSourc
     private void addSimilarChannels(MessagesController.ChannelRecommendations found) {
         for (int i = 0; i < found.chats.size(); i++) {
             final TLObject chat = found.chats.get(i);
-            if (chat instanceof TLRPC.Chat) {
-                final long id = ((TLRPC.Chat) chat).id;
+            if (chat instanceof TLGen_Chat) {
+                final long id = ((TLGen_Chat) chat).id;
                 final Float score = similarScores.get(id);
                 similarScores.put(id, (score != null ? score : 0) + 1f + 0.01f * (found.chats.size() - i) / found.chats.size());
             }
@@ -798,9 +798,9 @@ public class FeedThemeActivity extends ProfileActivity implements FeedMediaSourc
     private void finishSimilarChannels() {
         AndroidUtilities.cancelRunOnUIThread(similarTimeout);
         final ArrayList<Long> channels = getController().getChannels(themeId);
-        final ArrayList<TLRPC.Chat> result = new ArrayList<>();
+        final ArrayList<TLGen_Chat> result = new ArrayList<>();
         for (long id : similarScores.keySet()) {
-            final TLRPC.Chat chat = getMessagesController().getChat(id);
+            final TLGen_Chat chat = getMessagesController().getChat(id);
             if (ChatObject.isChannelAndNotMegaGroup(chat) && ChatObject.isNotInChat(chat) && !channels.contains(-id)) {
                 result.add(chat);
             }
@@ -827,7 +827,7 @@ public class FeedThemeActivity extends ProfileActivity implements FeedMediaSourc
     }
 
     @Override
-    public ArrayList<TLRPC.Chat> getSimilarChannels() {
+    public ArrayList<TLGen_Chat> getSimilarChannels() {
         return similarChannels != null ? similarChannels : new ArrayList<>();
     }
 
@@ -856,7 +856,7 @@ public class FeedThemeActivity extends ProfileActivity implements FeedMediaSourc
         final ArrayList<Long> channels = new ArrayList<>();
         if (!isHidden()) {
             for (long dialogId : getController().getChannels(themeId)) {
-                final TLRPC.Chat chat = getMessagesController().getChat(-dialogId);
+                final TLGen_Chat chat = getMessagesController().getChat(-dialogId);
                 if (chat != null && chat.stories_max_id != null && !chat.stories_unavailable) {
                     channels.add(dialogId);
                 }
@@ -868,14 +868,14 @@ public class FeedThemeActivity extends ProfileActivity implements FeedMediaSourc
             return;
         }
         for (long dialogId : channels) {
-            final TL_stories.TL_stories_getPeerStories req = new TL_stories.TL_stories_getPeerStories();
+            final TLMethod_stories_getPeerStories req = new TLMethod_stories_getPeerStories();
             req.peer = getMessagesController().getInputPeer(dialogId);
             final int requestId = getConnectionsManager().sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
                 if (generation != storiesGeneration) {
                     return;
                 }
-                if (response instanceof TL_stories.TL_stories_peerStories) {
-                    final TL_stories.TL_stories_peerStories res = (TL_stories.TL_stories_peerStories) response;
+                if (response instanceof TLGen_stories_PeerStories) {
+                    final TLGen_stories_PeerStories res = (TLGen_stories_PeerStories) response;
                     getMessagesController().putUsers(res.users, false);
                     getMessagesController().putChats(res.chats, false);
                     final int now = getConnectionsManager().getCurrentTime();

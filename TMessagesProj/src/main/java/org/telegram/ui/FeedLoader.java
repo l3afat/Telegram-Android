@@ -1,5 +1,7 @@
 package org.telegram.ui;
 
+import org.telegram.tlgen.*;
+import org.telegram.ui.Cells.Messages.ChatItemType;
 import androidx.collection.LongSparseArray;
 
 import org.telegram.messenger.AndroidUtilities;
@@ -547,7 +549,7 @@ public class FeedLoader implements NotificationCenter.NotificationCenterDelegate
 
     /** The feed consists of posts: "channel photo changed" and the like stay in the channel, as do the posts hidden from the feed. */
     public boolean isPost(MessageObject message) {
-        return !isFiltered(message) && message.getId() > 0 && !(message.messageOwner instanceof TLRPC.TL_messageService) && message.contentType == 0 && controller.isPostVisible(folderId, message.getDialogId(), message.getId());
+        return !isFiltered(message) && message.getId() > 0 && !(message.messageOwner instanceof TLRPC.TL_messageService) && message.contentType == ChatItemType.MESSAGE && controller.isPostVisible(folderId, message.getDialogId(), message.getId());
     }
 
     public boolean isFiltered(MessageObject message) {
@@ -645,9 +647,9 @@ public class FeedLoader implements NotificationCenter.NotificationCenterDelegate
             if ((Integer) args[0] != classGuid) {
                 return;
             }
-            if (args[1] instanceof TLRPC.TL_messages_getHistory && args[2] instanceof TLRPC.TL_error && ((TLRPC.TL_error) args[2]).code >= 400 && ((TLRPC.TL_error) args[2]).code < 420) {
+            if (args[1] instanceof TLMethod_messages_getHistory && args[2] instanceof TLRPC.TL_error && ((TLRPC.TL_error) args[2]).code >= 400 && ((TLRPC.TL_error) args[2]).code < 420) {
                 // the channel is not available anymore: the others go on without it
-                final Channel channel = channelsById.get(-((TLRPC.TL_messages_getHistory) args[1]).peer.channel_id);
+                final Channel channel = channelsById.get(-((TLMethod_messages_getHistory) args[1]).peer.channel_id);
                 if (channel != null) {
                     channel.unavailable = true;
                 }

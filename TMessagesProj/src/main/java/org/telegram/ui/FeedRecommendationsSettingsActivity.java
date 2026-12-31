@@ -1,5 +1,6 @@
 package org.telegram.ui;
 
+import org.telegram.tlgen.*;
 import static org.telegram.messenger.AndroidUtilities.dp;
 import static org.telegram.messenger.LocaleController.formatPluralString;
 import static org.telegram.messenger.LocaleController.formatString;
@@ -195,7 +196,7 @@ public class FeedRecommendationsSettingsActivity extends UniversalFragment {
             for (long dialogId : ids) {
                 chatIds.add(-dialogId);
             }
-            final ArrayList<TLRPC.Chat> chats = getMessagesStorage().getChats(chatIds);
+            final ArrayList<TLGen_Chat> chats = getMessagesStorage().getChats(chatIds);
             AndroidUtilities.runOnUIThread(() -> {
                 openingHidden = false;
                 if (getParentActivity() == null || isFinishing() || isPaused) {

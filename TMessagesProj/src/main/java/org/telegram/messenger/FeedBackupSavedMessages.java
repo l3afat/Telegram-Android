@@ -1,7 +1,7 @@
 package org.telegram.messenger;
 
+import org.telegram.tlgen.*;
 import org.telegram.tgnet.TLRPC;
-import org.telegram.tgnet.tl.TL_update;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -30,7 +30,7 @@ public class FeedBackupSavedMessages extends BaseController implements FeedBacku
         controller.getPreferences().edit().putInt(KEY_MESSAGE, id).apply();
     }
 
-    private TLRPC.InputPeer getPeer() {
+    private TLGen_InputPeer getPeer() {
         return getMessagesController().getInputPeer(getUserConfig().getClientUserId());
     }
 
@@ -58,7 +58,7 @@ public class FeedBackupSavedMessages extends BaseController implements FeedBacku
     }
 
     private void edit(File file, TLRPC.InputMedia media, String caption, Utilities.Callback<Boolean> done) {
-        final TLRPC.TL_messages_editMessage req = new TLRPC.TL_messages_editMessage();
+        final TLMethod_messages_editMessage req = new TLMethod_messages_editMessage();
         req.peer = getPeer();
         req.id = getMessageId();
         req.message = caption;
@@ -66,8 +66,8 @@ public class FeedBackupSavedMessages extends BaseController implements FeedBacku
         req.media = media;
         req.flags |= 1 << 14;
         getConnectionsManager().sendRequest(req, (response, error) -> {
-            if (response instanceof TLRPC.Updates) {
-                getMessagesController().processUpdates((TLRPC.Updates) response, false);
+            if (response instanceof TLGen_Updates) {
+                getMessagesController().processUpdates((TLGen_Updates) response, false);
             }
             AndroidUtilities.runOnUIThread(() -> {
                 if (error != null && error.code == 400 && !"MESSAGE_NOT_MODIFIED".equals(error.text)) {
@@ -89,11 +89,11 @@ public class FeedBackupSavedMessages extends BaseController implements FeedBacku
         req.random_id = Utilities.random.nextLong();
         getConnectionsManager().sendRequest(req, (response, error) -> {
             int id = 0;
-            if (response instanceof TLRPC.Updates) {
-                final TLRPC.Updates updates = (TLRPC.Updates) response;
-                for (TLRPC.Update update : updates.updates) {
-                    if (update instanceof TL_update.TL_updateMessageID && ((TL_update.TL_updateMessageID) update).random_id == req.random_id) {
-                        id = ((TL_update.TL_updateMessageID) update).id;
+            if (response instanceof TLGen_Updates) {
+                final TLGen_Updates updates = (TLGen_Updates) response;
+                for (TLGen_Update update : updates.updates) {
+                    if (update instanceof TLGen_Update_updateMessageID && ((TLGen_Update_updateMessageID) update).random_id == req.random_id) {
+                        id = ((TLGen_Update_updateMessageID) update).id;
                     }
                 }
                 getMessagesController().processUpdates(updates, false);
@@ -115,15 +115,15 @@ public class FeedBackupSavedMessages extends BaseController implements FeedBacku
         final int[] state = {2, 0};
         // by the name, and among the last files: the search may not know about a file yet
         for (String query : new String[]{FILE_NAME, ""}) {
-            final TLRPC.TL_messages_search req = new TLRPC.TL_messages_search();
+            final TLMethod_messages_search req = new TLMethod_messages_search();
             req.peer = getPeer();
             req.q = query;
-            req.filter = new TLRPC.TL_inputMessagesFilterDocument();
+            req.filter = new TLGen_MessagesFilter_inputMessagesFilterDocument();
             req.limit = SEARCH_LIMIT;
             getConnectionsManager().sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
-                if (response instanceof TLRPC.messages_Messages) {
+                if (response instanceof TLGen_messages_Messages) {
                     state[1]++;
-                    for (TLRPC.Message message : ((TLRPC.messages_Messages) response).messages) {
+                    for (TLRPC.Message message : ((TLGen_messages_Messages) response).messages) {
                         if (isCopy(message) && ids.add(message.id)) {
                             copies.add(new Copy(Math.max(message.date, message.edit_date), message));
                         }

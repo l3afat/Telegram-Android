@@ -1,5 +1,6 @@
 package org.telegram.ui;
 
+import org.telegram.tlgen.*;
 import android.text.TextUtils;
 
 import org.telegram.messenger.AndroidUtilities;
@@ -189,17 +190,17 @@ public class FeedSearch extends BaseController {
         final String requestQuery = query;
         final boolean isHashtag = requestQuery.trim().startsWith("#") || requestQuery.trim().startsWith("$");
         final FeedController feed = FeedController.getInstance(currentAccount);
-        final TLRPC.TL_messages_search req = new TLRPC.TL_messages_search();
+        final TLMethod_messages_search req = new TLMethod_messages_search();
         req.peer = getMessagesController().getInputPeer(source.dialogId);
         req.q = requestQuery;
-        req.filter = new TLRPC.TL_inputMessagesFilterEmpty();
+        req.filter = new TLGen_MessagesFilter_inputMessagesFilterEmpty();
         req.limit = PAGE;
         req.offset_id = source.offsetId;
         req.min_id = feed.getBoundary(source.dialogId);
         source.requestId = getConnectionsManager().sendRequest(req, (response, error) -> {
             final ArrayList<MessageObject> loaded = new ArrayList<>();
-            if (response instanceof TLRPC.messages_Messages) {
-                final TLRPC.messages_Messages res = (TLRPC.messages_Messages) response;
+            if (response instanceof TLGen_messages_Messages) {
+                final TLGen_messages_Messages res = (TLGen_messages_Messages) response;
                 for (int i = 0; i < res.messages.size(); i++) {
                     final MessageObject messageObject = new MessageObject(currentAccount, res.messages.get(i), null, null, null, null, null, true, true, 0, false, false, false);
                     if (messageObject.hasValidGroupId()) {
@@ -215,8 +216,8 @@ public class FeedSearch extends BaseController {
                 }
                 source.requestId = 0;
                 source.ended = true;
-                if (response instanceof TLRPC.messages_Messages) {
-                    final TLRPC.messages_Messages res = (TLRPC.messages_Messages) response;
+                if (response instanceof TLGen_messages_Messages) {
+                    final TLGen_messages_Messages res = (TLGen_messages_Messages) response;
                     getMessagesStorage().putUsersAndChats(res.users, res.chats, true, true);
                     getMessagesController().putUsers(res.users, false);
                     getMessagesController().putChats(res.chats, false);

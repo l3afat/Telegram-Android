@@ -1,5 +1,6 @@
 package org.telegram.ui;
 
+import org.telegram.tlgen.*;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.BaseController;
 import org.telegram.messenger.FeedController;
@@ -9,7 +10,7 @@ import org.telegram.messenger.FileLoader;
 import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.Utilities;
 import org.telegram.tgnet.ConnectionsManager;
-import org.telegram.tgnet.TLObject;
+import org.telegram.tgnet.TLMethod;
 import org.telegram.tgnet.TLRPC;
 
 import java.util.ArrayDeque;
@@ -53,7 +54,7 @@ public class FeedMediaLoader extends BaseController {
     }
 
     private final int folderId;
-    private final TLRPC.MessagesFilter filter;
+    private final TLGen_MessagesFilter filter;
     private final String query;
     private final int minDate;
     private final int maxDate;
@@ -70,12 +71,12 @@ public class FeedMediaLoader extends BaseController {
     private OnLoaded callback;
 
     /** @param query what to search for in them, empty for all of them */
-    public FeedMediaLoader(int account, int folderId, TLRPC.MessagesFilter filter, String query) {
+    public FeedMediaLoader(int account, int folderId, TLGen_MessagesFilter filter, String query) {
         this(account, folderId, filter, query, 0, 0);
     }
 
     /** @param maxDate both dates are included, 0: without this limit */
-    public FeedMediaLoader(int account, int folderId, TLRPC.MessagesFilter filter, String query, int minDate, int maxDate) {
+    public FeedMediaLoader(int account, int folderId, TLGen_MessagesFilter filter, String query, int minDate, int maxDate) {
         super(account);
         this.minDate = minDate;
         this.maxDate = maxDate;
@@ -174,7 +175,7 @@ public class FeedMediaLoader extends BaseController {
     }
 
     private boolean matches(TLRPC.Message message) {
-        if (filter instanceof TLRPC.TL_inputMessagesFilterUrl) {
+        if (filter instanceof TLGen_MessagesFilter_inputMessagesFilterUrl) {
             for (int i = 0; i < message.entities.size(); i++) {
                 final TLRPC.MessageEntity entity = message.entities.get(i);
                 if (entity instanceof TLRPC.TL_messageEntityUrl || entity instanceof TLRPC.TL_messageEntityTextUrl || entity instanceof TLRPC.TL_messageEntityEmail) {
@@ -182,17 +183,17 @@ public class FeedMediaLoader extends BaseController {
                 }
             }
             return false;
-        } else if (filter instanceof TLRPC.TL_inputMessagesFilterPhotoVideo) {
+        } else if (filter instanceof TLGen_MessagesFilter_inputMessagesFilterPhotoVideo) {
             return MessageObject.getMedia(message) instanceof TLRPC.TL_messageMediaPhoto || isVideo(message);
-        } else if (filter instanceof TLRPC.TL_inputMessagesFilterPhotos) {
+        } else if (filter instanceof TLGen_MessagesFilter_inputMessagesFilterPhotos) {
             return MessageObject.getMedia(message) instanceof TLRPC.TL_messageMediaPhoto;
-        } else if (filter instanceof TLRPC.TL_inputMessagesFilterVideo) {
+        } else if (filter instanceof TLGen_MessagesFilter_inputMessagesFilterVideo) {
             return isVideo(message);
-        } else if (filter instanceof TLRPC.TL_inputMessagesFilterGif) {
+        } else if (filter instanceof TLGen_MessagesFilter_inputMessagesFilterGif) {
             return isGif(message);
-        } else if (filter instanceof TLRPC.TL_inputMessagesFilterMusic) {
+        } else if (filter instanceof TLGen_MessagesFilter_inputMessagesFilterMusic) {
             return MessageObject.isMusicMessage(message);
-        } else if (filter instanceof TLRPC.TL_inputMessagesFilterRoundVoice) {
+        } else if (filter instanceof TLGen_MessagesFilter_inputMessagesFilterRoundVoice) {
             return MessageObject.isVoiceMessage(message) || MessageObject.isRoundVideoMessage(message);
         }
         return MessageObject.getMedia(message) instanceof TLRPC.TL_messageMediaDocument && !isGif(message) && !MessageObject.isVideoMessage(message) && !MessageObject.isRoundVideoMessage(message) &&
@@ -253,9 +254,9 @@ public class FeedMediaLoader extends BaseController {
     private void request(Source source) {
         final FeedController feed = FeedController.getInstance(currentAccount);
         final int limit = source.dialogId == 0 ? GLOBAL_PAGE : CHANNEL_PAGE;
-        final TLObject request;
+        final TLMethod<?> request;
         if (source.dialogId == 0) {
-            final TLRPC.TL_messages_searchGlobal req = new TLRPC.TL_messages_searchGlobal();
+            final TLMethod_messages_searchGlobal req = new TLMethod_messages_searchGlobal();
             req.broadcasts_only = true;
             req.q = query;
             req.filter = filter;
@@ -265,11 +266,11 @@ public class FeedMediaLoader extends BaseController {
             }
             req.offset_rate = source.offsetRate;
             req.offset_id = source.offsetId;
-            req.offset_peer = source.offsetDialogId == 0 ? new TLRPC.TL_inputPeerEmpty() : getMessagesController().getInputPeer(source.offsetDialogId);
+            req.offset_peer = source.offsetDialogId == 0 ? new TLGen_InputPeer_inputPeerEmpty() : getMessagesController().getInputPeer(source.offsetDialogId);
             req.limit = limit;
             request = req;
         } else {
-            final TLRPC.TL_messages_search req = new TLRPC.TL_messages_search();
+            final TLMethod_messages_search req = new TLMethod_messages_search();
             req.peer = getMessagesController().getInputPeer(source.dialogId);
             req.q = query;
             req.filter = filter;
@@ -290,8 +291,8 @@ public class FeedMediaLoader extends BaseController {
             }
             source.requestId = 0;
             source.ended = true;
-            if (response instanceof TLRPC.messages_Messages) {
-                final TLRPC.messages_Messages res = (TLRPC.messages_Messages) response;
+            if (response instanceof TLGen_messages_Messages) {
+                final TLGen_messages_Messages res = (TLGen_messages_Messages) response;
                 getMessagesStorage().putUsersAndChats(res.users, res.chats, true, true);
                 getMessagesController().putUsers(res.users, false);
                 getMessagesController().putChats(res.chats, false);

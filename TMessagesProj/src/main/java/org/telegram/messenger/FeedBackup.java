@@ -1,5 +1,6 @@
 package org.telegram.messenger;
 
+import org.telegram.tlgen.*;
 import android.content.SharedPreferences;
 import android.util.Base64;
 
@@ -325,15 +326,15 @@ public class FeedBackup extends BaseController {
     public void restore(Content content, Utilities.Callback<Integer> done) {
         final int restoreSession = session;
         final int currentRestore = ++restoreId;
-        final ArrayList<TLRPC.InputChannel> toRequest = new ArrayList<>();
+        final ArrayList<TLGen_InputChannel> toRequest = new ArrayList<>();
         try {
             final JSONArray peers = content.json.getJSONArray("peers");
             for (int i = 0; i < peers.length(); i++) {
                 final JSONObject peer = peers.getJSONObject(i);
                 final long chatId = -peer.getLong("id");
-                final TLRPC.Chat chat = getMessagesController().getChat(chatId);
+                final TLGen_Chat chat = getMessagesController().getChat(chatId);
                 if (chat == null || chat.min) {
-                    final TLRPC.TL_inputChannel channel = new TLRPC.TL_inputChannel();
+                    final TLGen_InputChannel_inputChannel channel = new TLGen_InputChannel_inputChannel();
                     channel.channel_id = chatId;
                     channel.access_hash = peer.getLong("hash");
                     toRequest.add(channel);
@@ -372,13 +373,13 @@ public class FeedBackup extends BaseController {
         restoreId++;
     }
 
-    private void requestChannels(ArrayList<TLRPC.InputChannel> channels, Utilities.Callback<Boolean> done) {
+    private void requestChannels(ArrayList<TLGen_InputChannel> channels, Utilities.Callback<Boolean> done) {
         if (channels.isEmpty()) {
             done.run(true);
             return;
         }
-        final ArrayList<TLRPC.InputChannel> part = new ArrayList<>(channels.subList(0, Math.min(CHANNELS_LIMIT, channels.size())));
-        final ArrayList<TLRPC.InputChannel> rest = new ArrayList<>(channels.subList(part.size(), channels.size()));
+        final ArrayList<TLGen_InputChannel> part = new ArrayList<>(channels.subList(0, Math.min(CHANNELS_LIMIT, channels.size())));
+        final ArrayList<TLGen_InputChannel> rest = new ArrayList<>(channels.subList(part.size(), channels.size()));
         requestPart(part, success -> {
             if (success) {
                 requestChannels(rest, done);
@@ -389,12 +390,12 @@ public class FeedBackup extends BaseController {
     }
 
     /** One channel that is not available anymore makes the whole request fail: then it is looked for by halves. */
-    private void requestPart(ArrayList<TLRPC.InputChannel> part, Utilities.Callback<Boolean> done) {
-        final TLRPC.TL_channels_getChannels req = new TLRPC.TL_channels_getChannels();
+    private void requestPart(ArrayList<TLGen_InputChannel> part, Utilities.Callback<Boolean> done) {
+        final TLMethod_channels_getChannels req = new TLMethod_channels_getChannels();
         req.id.addAll(part);
         getConnectionsManager().sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
-            if (response instanceof TLRPC.messages_Chats) {
-                final ArrayList<TLRPC.Chat> chats = ((TLRPC.messages_Chats) response).chats;
+            if (response instanceof TLGen_messages_Chats) {
+                final ArrayList<TLGen_Chat> chats = ((TLGen_messages_Chats) response).chats;
                 getMessagesStorage().putUsersAndChats(null, chats, true, true);
                 getMessagesController().putChats(chats, false);
                 done.run(true);
