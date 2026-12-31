@@ -66,6 +66,7 @@ public class FeedSettingsActivity extends UniversalFragment implements Notificat
     private static final int ID_MAIN_THEME = 3;
     private static final int ID_COUNTER = 4;
     private static final int ID_RESTORE = 5;
+    private static final int ID_APPEARANCE = 6;
 
     private Drawable addIcon;
     private FeedDataRestorer restorer;
@@ -152,8 +153,8 @@ public class FeedSettingsActivity extends UniversalFragment implements Notificat
 
     @Override
     protected void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
-        items.add(FiltersCell.Factory.as(ID_FILTERS, FeedFiltersActivity.getSummary(getFeed().getFilters(), FeedFilters.COMMON)));
-        items.add(UItem.asShadow(getString(R.string.FeedFiltersAll)));
+        items.add(UItem.asButton(ID_APPEARANCE, R.drawable.menu_edit_appearance, getString(R.string.FeedAppearance)));
+        items.add(UItem.asShadow(getString(R.string.FeedAppearanceInfo)));
 
         items.add(UItem.asHeader(getString(R.string.FeedThemes)));
         adapter.reorderSectionStart();
@@ -166,6 +167,9 @@ public class FeedSettingsActivity extends UniversalFragment implements Notificat
 
         items.add(UItem.asButton(ID_MAIN_THEME, getString(R.string.FeedMainTheme), getMainThemeName()));
         items.add(UItem.asShadow(getString(R.string.FeedMainThemeInfo)));
+
+        items.add(FiltersCell.Factory.as(ID_FILTERS, FeedFiltersActivity.getSummary(getFeed().getFilters(), FeedFilters.COMMON)));
+        items.add(UItem.asShadow(getString(R.string.FeedFiltersAll)));
 
         items.add(UItem.asButtonCheck(ID_COUNTER, getString(R.string.FeedCounter), getCounterInfo()).setChecked(getFeed().isCounterEnabled()));
         items.add(UItem.asShadow(getString(R.string.FeedCounterInfo)));
@@ -233,6 +237,8 @@ public class FeedSettingsActivity extends UniversalFragment implements Notificat
             chooseMainTheme();
         } else if (item.id == ID_FILTERS) {
             presentFragment(FeedFiltersActivity.ofFeed());
+        } else if (item.id == ID_APPEARANCE) {
+            presentFragment(FeedAppearanceActivity.ofFeed());
         } else if (item.id == ID_CREATE_THEME) {
             presentFragment(FilterCreateActivity.ofFeed(null, null));
         } else if (item.id == ID_COUNTER) {

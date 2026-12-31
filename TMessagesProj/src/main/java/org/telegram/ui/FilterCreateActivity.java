@@ -435,8 +435,7 @@ public class FilterCreateActivity extends BaseFragment {
         }
         items.add(ItemInner.asShadow(null));
         if (isFeed && !creatingNew) {
-            final FeedFilters feedFilters = FeedController.getInstance(currentAccount).getFilters();
-            items.add(ItemInner.asFeedFilters(feedFilters.hasOwnRules(filter.id) ? FeedFiltersActivity.getSummary(feedFilters, filter.id) : LocaleController.getString(R.string.FeedFiltersUseCommon)).whenClicked(v -> presentFragment(FeedFiltersActivity.ofFolder(filter.id))));
+            items.add(ItemInner.asFeedAppearance().whenClicked(v -> presentFragment(FeedAppearanceActivity.ofFolder(filter.id))));
             items.add(ItemInner.asShadow(null));
         }
         items.add(ItemInner.asHeader(LocaleController.getString(isFeed ? R.string.FeedFolderChannels : R.string.FilterInclude)));
@@ -527,6 +526,12 @@ public class FilterCreateActivity extends BaseFragment {
                     LocaleController.getString(R.string.FilterInviteLinksHintNew) :
                     LocaleController.getString(R.string.FilterInviteLinksHint)
             ));
+        }
+
+        if (isFeed && !creatingNew) {
+            final FeedFilters feedFilters = FeedController.getInstance(currentAccount).getFilters();
+            items.add(ItemInner.asFeedFilters(feedFilters.hasOwnRules(filter.id) ? FeedFiltersActivity.getSummary(feedFilters, filter.id) : LocaleController.getString(R.string.FeedFiltersUseCommon)).whenClicked(v -> presentFragment(FeedFiltersActivity.ofFolder(filter.id))));
+            items.add(ItemInner.asShadow(null));
         }
 
         if (!creatingNew) {
@@ -1503,6 +1508,7 @@ public class FilterCreateActivity extends BaseFragment {
     private static final int VIEW_TYPE_COLOR = 10;
     private static final int VIEW_TYPE_HEADER_ANIMATED = 11;
     private static final int VIEW_TYPE_FEED_FILTERS = 12;
+    private static final int VIEW_TYPE_FEED_APPEARANCE = 13;
 
     private static class ItemInner extends AdapterWithDiffUtils.Item {
 
@@ -1591,6 +1597,10 @@ public class FilterCreateActivity extends BaseFragment {
             ItemInner item = new ItemInner(VIEW_TYPE_FEED_FILTERS, false);
             item.subtext = summary;
             return item;
+        }
+
+        public static ItemInner asFeedAppearance() {
+            return new ItemInner(VIEW_TYPE_FEED_APPEARANCE, false);
         }
 
         public static ItemInner asCreateLink() {
@@ -1748,6 +1758,9 @@ public class FilterCreateActivity extends BaseFragment {
                 case VIEW_TYPE_FEED_FILTERS:
                     view = new FeedSettingsActivity.FiltersCell(mContext, resourceProvider);
                     break;
+                case VIEW_TYPE_FEED_APPEARANCE:
+                    view = new TextCell(mContext, resourceProvider);
+                    break;
                 case VIEW_TYPE_HINT:
                     view = new HintInnerCell(mContext);
                     break;
@@ -1886,6 +1899,10 @@ public class FilterCreateActivity extends BaseFragment {
                 }
                 case VIEW_TYPE_FEED_FILTERS: {
                     ((FeedSettingsActivity.FiltersCell) holder.itemView).set(item.subtext);
+                    break;
+                }
+                case VIEW_TYPE_FEED_APPEARANCE: {
+                    ((TextCell) holder.itemView).setTextAndIcon(LocaleController.getString(R.string.FeedAppearance), R.drawable.menu_edit_appearance, false);
                     break;
                 }
                 case VIEW_TYPE_SHADOW_TEXT: {

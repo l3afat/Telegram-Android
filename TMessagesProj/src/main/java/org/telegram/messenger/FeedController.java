@@ -54,6 +54,7 @@ public class FeedController extends BaseController implements NotificationCenter
     private static final String KEY_FOLDERS = "folders";
     private static final String KEY_CHANNEL = "channel_";
     private static final String KEY_FILTERS = "filters";
+    private static final String KEY_APPEARANCE = "appearance";
     private static final String KEY_PINS = "pins";
     private static final String KEY_OPENED_FOLDER = "opened_folder";
     private static final String KEY_MAIN_FOLDER = "main_folder";
@@ -166,6 +167,7 @@ public class FeedController extends BaseController implements NotificationCenter
     private final LongSparseArray<Channel> channels = new LongSparseArray<>();
     private final HashMap<Integer, Position> positions = new HashMap<>();
     private final FeedFilters filters = new FeedFilters(this);
+    private final FeedAppearance appearance = new FeedAppearance(this);
     /** Folder's id to the name of the file in {@link #getPhotosDir}. */
     private final SparseArray<String> photos = new SparseArray<>();
     private final LongSparseArray<Integer> topMessageIds = new LongSparseArray<>();
@@ -292,6 +294,8 @@ public class FeedController extends BaseController implements NotificationCenter
                 }
             }
             filters.load(preferences.getString(KEY_FILTERS, null));
+            final String savedAppearance = preferences.getString(KEY_APPEARANCE, null);
+            appearance.load(savedAppearance != null ? new JSONObject(savedAppearance) : null);
             openedFolderId = preferences.getInt(KEY_OPENED_FOLDER, 0);
             mainFolder = Math.max(MAIN_LAST_OPENED, preferences.getInt(KEY_MAIN_FOLDER, MAIN_LAST_OPENED)); // -1 and -2 were the leftmost and the rightmost ones
             recommendationsPlace = preferences.getInt(KEY_RECOMMENDATIONS_PLACE, 0);
@@ -379,6 +383,7 @@ public class FeedController extends BaseController implements NotificationCenter
             topMessageIds.clear();
             requestedDialogs.clear();
             filters.clear();
+            appearance.clear();
             openedFolderId = 0;
             mainFolder = MAIN_LAST_OPENED;
             recommendationsPlace = 0;
@@ -543,6 +548,7 @@ public class FeedController extends BaseController implements NotificationCenter
         folders.remove(folder);
         positions.remove(folder.id);
         filters.removeFolder(folder.id);
+        appearance.removeFolder(folder.id);
         pins.remove(folder.id); // saved in onFoldersChanged
         if (mainFolder == folder.id) {
             setMainFolder(MAIN_LAST_OPENED);
@@ -578,6 +584,7 @@ public class FeedController extends BaseController implements NotificationCenter
         final JSONObject json = new JSONObject();
         json.put("themes", serializeFolders());
         json.put("filters", new JSONObject(filters.save()));
+        json.put("appearance", appearance.save());
         json.put("pins", serializePins());
         json.put("main", mainFolder);
         json.put("recommendationsPlace", recommendationsPlace);
@@ -726,6 +733,8 @@ public class FeedController extends BaseController implements NotificationCenter
             FileLog.e(e); // it was read above
         }
         saveFilters();
+        appearance.load(json.optJSONObject("appearance"));
+        saveAppearance();
         recommendations.setHidden(hidden);
         for (HashMap.Entry<Integer, ArrayList<Pin>> entry : restoredPins.entrySet()) {
             for (Pin pin : entry.getValue()) {
@@ -762,6 +771,7 @@ public class FeedController extends BaseController implements NotificationCenter
         reconcile();
         getNotificationCenter().postNotificationName(NotificationCenter.feedPinsUpdated);
         getNotificationCenter().postNotificationName(NotificationCenter.feedFiltersUpdated);
+        getNotificationCenter().postNotificationName(NotificationCenter.feedAppearanceUpdated);
         return skipped.size();
     }
 
@@ -1404,6 +1414,25 @@ public class FeedController extends BaseController implements NotificationCenter
             count += channelCount;
         }
         return count;
+    }
+
+    // look
+
+    public FeedAppearance getAppearance() {
+        return appearance;
+    }
+
+    void saveAppearance() {
+        try {
+            getPreferences().edit().putString(KEY_APPEARANCE, appearance.save().toString()).apply();
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+    }
+
+    void onAppearanceChanged() {
+        saveAppearance();
+        getNotificationCenter().postNotificationName(NotificationCenter.feedAppearanceUpdated);
     }
 
     // filters

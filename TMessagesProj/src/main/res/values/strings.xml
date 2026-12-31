@@ -12293,6 +12293,15 @@
     <string name="FeedFolderEdit">Изменить</string>
     <string name="FeedFolderPhoto">Выбрать фотографию</string>
     <string name="FeedFolderChannels">Выбранные каналы</string>
+    <string name="FeedAppearance">Оформление</string>
+    <string name="FeedAppearanceInfo">Вид постов во всех темах. Для отдельной темы его можно изменить в её настройках.</string>
+    <string name="FeedAppearanceOwn">Своё оформление для темы</string>
+    <string name="FeedAppearanceOwnInfo">Если выключено, в теме действует общее оформление всей ленты.</string>
+    <string name="FeedAppearancePosts">Вид постов</string>
+    <string name="FeedAppearanceWide">Широкие посты</string>
+    <string name="FeedAppearanceHideReactions">Скрыть реакции</string>
+    <string name="FeedAppearanceHideComments">Скрыть комментарии</string>
+    <string name="FeedAppearancePost">Отсюда не видно ни одного непрочитанного.</string>
     <string name="FeedFilters">Фильтры постов</string>
     <string name="FeedFiltersAll">Действуют во всех темах. Индивидуальные фильтры темы можно задать в её настройках.</string>
     <string name="FeedFiltersOff">Выключены</string>

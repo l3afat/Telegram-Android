@@ -57,6 +57,7 @@ public class FeedRecommendationsSettingsActivity extends UniversalFragment {
     private static final int ID_POPULAR = 4;
     private static final int ID_COUNT = 5;
     private static final int ID_HIDDEN = 6;
+    private static final int ID_APPEARANCE = 7;
     private static final int ID_THEME = 100;
 
     private FeedController getFeed() {
@@ -110,9 +111,7 @@ public class FeedRecommendationsSettingsActivity extends UniversalFragment {
 
     @Override
     protected void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
-        final FeedFilters filters = getFeed().getFilters();
-        items.add(FeedSettingsActivity.FiltersCell.Factory.as(ID_FILTERS, filters.hasOwnRules(FeedRecommendations.FOLDER_ID) ?
-                FeedFiltersActivity.getSummary(filters, FeedRecommendations.FOLDER_ID) : getString(R.string.FeedFiltersUseCommon)));
+        items.add(UItem.asButton(ID_APPEARANCE, R.drawable.menu_edit_appearance, getString(R.string.FeedAppearance)));
         items.add(UItem.asShadow(null));
 
         items.add(UItem.asHeader(getString(R.string.FeedRecommendationsChoice)));
@@ -131,6 +130,11 @@ public class FeedRecommendationsSettingsActivity extends UniversalFragment {
             items.add(UItem.asShadow(null));
         }
 
+        final FeedFilters filters = getFeed().getFilters();
+        items.add(FeedSettingsActivity.FiltersCell.Factory.as(ID_FILTERS, filters.hasOwnRules(FeedRecommendations.FOLDER_ID) ?
+                FeedFiltersActivity.getSummary(filters, FeedRecommendations.FOLDER_ID) : getString(R.string.FeedFiltersUseCommon)));
+        items.add(UItem.asShadow(null));
+
         final int hiddenCount = getRecommendations().getHidden().size();
         if (hiddenCount > 0) {
             items.add(UItem.asButton(ID_HIDDEN, R.drawable.msg_archive_hide, getString(R.string.FeedHiddenChannels), LocaleController.formatNumber(hiddenCount, ' ')));
@@ -142,6 +146,8 @@ public class FeedRecommendationsSettingsActivity extends UniversalFragment {
     protected void onClick(UItem item, View view, int position, float x, float y) {
         if (item.id == ID_FILTERS) {
             presentFragment(FeedFiltersActivity.ofFolder(FeedRecommendations.FOLDER_ID));
+        } else if (item.id == ID_APPEARANCE) {
+            presentFragment(FeedAppearanceActivity.ofFolder(FeedRecommendations.FOLDER_ID));
         } else if (item.id == ID_PERIOD) {
             choosePeriod();
         } else if (item.id == ID_ALL || item.id == ID_POPULAR) {

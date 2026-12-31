@@ -100,7 +100,7 @@ public class GroupMedia {
             if (AndroidUtilities.isTablet()) {
                 maxWidth = AndroidUtilities.getMinTabletSide() - AndroidUtilities.dp(122);
             } else {
-                maxWidth = Math.min(cell.getParentWidth(), AndroidUtilities.displaySize.y) - AndroidUtilities.dp(64 + (cell.checkNeedDrawShareButton(messageObject) ? 10 : 0));
+                maxWidth = Math.min(cell.getParentWidth(), AndroidUtilities.displaySize.y) - AndroidUtilities.dp(64 + (cell.checkNeedDrawShareButton(messageObject) ? 10 : 0)) + messageObject.getFeedWideExtra();
             }
             if (cell.needDrawAvatar()) {
                 maxWidth -= dp(52);
@@ -214,7 +214,7 @@ public class GroupMedia {
             if (AndroidUtilities.isTablet()) {
                 maxWidth = AndroidUtilities.getMinTabletSide() - AndroidUtilities.dp(122);
             } else {
-                maxWidth = Math.min(cell.getParentWidth(), AndroidUtilities.displaySize.y) - AndroidUtilities.dp(64 + (cell.checkNeedDrawShareButton(messageObject) ? 10 : 0));
+                maxWidth = Math.min(cell.getParentWidth(), AndroidUtilities.displaySize.y) - AndroidUtilities.dp(64 + (cell.checkNeedDrawShareButton(messageObject) ? 10 : 0)) + messageObject.getFeedWideExtra();
             }
             if (cell.needDrawAvatar()) {
                 maxWidth -= dp(52);

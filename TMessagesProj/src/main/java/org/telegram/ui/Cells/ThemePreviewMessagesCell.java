@@ -51,6 +51,8 @@ public class ThemePreviewMessagesCell extends LinearLayout {
     public final static int TYPE_REACTIONS_DOUBLE_TAP = 2;
     public final static int TYPE_PEER_COLOR = 3;
     public final static int TYPE_GROUP_PEER_COLOR = 4;
+    /** {@link FeedPostPreviewCell} */
+    public final static int TYPE_FEED_POST = 5;
 
     private final Runnable invalidateRunnable = this::invalidate;
 
@@ -167,6 +169,8 @@ public class ThemePreviewMessagesCell extends LinearLayout {
             message1.forceAvatar = true;
             message1.resetLayout();
             message1.eventId = 1;
+        } else if (type == TYPE_FEED_POST) {
+            message1 = FeedPostPreviewCell.createPost(currentAccount);
         } else if (type == TYPE_REACTIONS_DOUBLE_TAP)  {
             TLRPC.Message message = new TLRPC.TL_message();
             message.message = LocaleController.getString(R.string.DoubleTapPreviewMessage);
@@ -438,7 +442,9 @@ public class ThemePreviewMessagesCell extends LinearLayout {
                     return type == progress;
                 }
             });
-            cells[a].isChat = type == TYPE_REACTIONS_DOUBLE_TAP || type == TYPE_GROUP_PEER_COLOR;
+            cells[a].isChat = type == TYPE_REACTIONS_DOUBLE_TAP || type == TYPE_GROUP_PEER_COLOR || type == TYPE_FEED_POST;
+            cells[a].hasDiscussion = type == TYPE_FEED_POST;
+            cells[a].linkedChatId = type == TYPE_FEED_POST ? message1.messageOwner.replies.channel_id : 0;
             cells[a].setFullyDraw(true);
             if (type == 0) {
                 cells[a].stylePreview = new ChatMessageCell.StylePreview(); // [STYLE-PICKER] Chat Settings' preview
@@ -1071,7 +1077,7 @@ public class ThemePreviewMessagesCell extends LinearLayout {
             }
         }
         // inside a section the preview has no shadow edge
-        if (!(getParent() instanceof RecyclerListView && ((RecyclerListView) getParent()).hasSections())) {
+        if (type != TYPE_FEED_POST && !(getParent() instanceof RecyclerListView && ((RecyclerListView) getParent()).hasSections())) {
             shadowDrawable.setBounds(0, 0, getMeasuredWidth(), getMeasuredHeight());
             shadowDrawable.draw(canvas);
         }

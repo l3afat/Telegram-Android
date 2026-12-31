@@ -163,6 +163,7 @@ import org.telegram.messenger.DownloadController;
 import org.telegram.messenger.Emoji;
 import org.telegram.messenger.EmojiData;
 import org.telegram.messenger.FactCheckController;
+import org.telegram.messenger.FeedAppearance;
 import org.telegram.messenger.FeedController;
 import org.telegram.messenger.FeedRecommendations;
 import org.telegram.messenger.FileLoader;
@@ -3039,6 +3040,7 @@ public class ChatActivity extends BaseFragment implements
             .add(NotificationCenter.joinedGroup)
             .add(NotificationCenter.feedPostsHidden)
             .add(NotificationCenter.feedPinsUpdated)
+            .add(NotificationCenter.feedAppearanceUpdated)
             .addGlobal(NotificationCenter.emojiLoaded)
             .addGlobal(NotificationCenter.invalidateMotionBackground)
             .addGlobal(NotificationCenter.didSetNewWallpapper)
@@ -3635,6 +3637,54 @@ public class ChatActivity extends BaseFragment implements
         updateVisibleRows();
     }
 
+    private int getFeedAppearance() {
+        final int appearance = FeedController.getInstance(currentAccount).getAppearance().get(feedFolderId);
+        // the button that opens the post in the feed is beside the pinned ones
+        return chatMode == MODE_PINNED ? appearance & ~FeedAppearance.WIDE : appearance;
+    }
+
+    /** Before the sizes of albums are calculated. */
+    private void setFeedAppearance(ArrayList<MessageObject> posts) {
+        if (!isFeed()) {
+            return;
+        }
+        final int appearance = getFeedAppearance();
+        for (int i = 0; i < posts.size(); i++) {
+            posts.get(i).setFeedAppearance(appearance);
+        }
+    }
+
+    private int shownFeedAppearance = -1;
+
+    /** The same as after a change of the style of messages, see {@link #checkMessageStyle}. */
+    private void onFeedAppearanceUpdated() {
+        final int appearance = getFeedAppearance();
+        if (shownFeedAppearance == appearance) {
+            return;
+        }
+        shownFeedAppearance = appearance;
+        setFeedAppearance(messages);
+        if (chatAdapter != null) {
+            setFeedAppearance(chatAdapter.filteredMessages);
+        }
+        for (int i = 0; i < groupedMessagesMap.size(); i++) {
+            final MessageObject.GroupedMessages group = groupedMessagesMap.valueAt(i);
+            setFeedAppearance(group.messages);
+            group.calculate();
+        }
+        if (chatListView == null || chatAdapter == null) {
+            return;
+        }
+        for (int i = 0; i < chatListView.getChildCount(); i++) {
+            final View child = chatListView.getChildAt(i);
+            if (child instanceof ChatMessageCell) {
+                ((ChatMessageCell) child).forceResetMessageObject();
+                child.requestLayout();
+            }
+        }
+        chatAdapter.notifyDataSetChanged(false);
+    }
+
     private void updateFeedPinnedList() {
         if (pinnedMessageIds.isEmpty()) {
             if (isFinishing()) {
@@ -4077,6 +4127,7 @@ public class ChatActivity extends BaseFragment implements
         if (waitingForLoad.indexOf(index) < 0) {
             return;
         }
+        setFeedAppearance(loaded);
         feedOlderEnded = olderEnded;
         feedNewerEnded = newerEnded;
         feedTargetObject = null;
@@ -10447,6 +10498,7 @@ public class ChatActivity extends BaseFragment implements
 
     private void updateFilteredMessages(boolean notify) {
         ArrayList<MessageObject> results = new ArrayList<>(MediaDataController.getInstance(currentAccount).getFoundMessageObjects());
+        setFeedAppearance(results);
         if (filteredMessagesDict == null) {
             filteredMessagesDict = new LongSparseArray<>();
         }
@@ -23273,6 +23325,10 @@ public class ChatActivity extends BaseFragment implements
             onFeedPinsUpdated();
             return;
         }
+        if (id == NotificationCenter.feedAppearanceUpdated) {
+            onFeedAppearanceUpdated();
+            return;
+        }
         if (chatMode == MODE_PINNED && (id == NotificationCenter.didReceiveNewMessages || id == NotificationCenter.messageReceivedByServer || id == NotificationCenter.feedPostsHidden ||
                 id == NotificationCenter.historyCleared || id == NotificationCenter.removeAllMessagesFromDialog || id == NotificationCenter.messagesDeleted)) {
             return; // only what is pinned is here, see feedPinsUpdated
@@ -28410,6 +28466,7 @@ public class ChatActivity extends BaseFragment implements
     }
     private void processNewMessages(ArrayList<MessageObject> arr, final boolean animatedFromBottom) {
         FileLog.d("processNewMessages " + arr.size() + " messages");
+        setFeedAppearance(arr);
         layOutWidgetsForSideMenu(arr);
 
         final boolean isBot = UserObject.isBot(currentUser);
@@ -29849,6 +29906,7 @@ public class ChatActivity extends BaseFragment implements
     }
 
     private void replaceMessageObjects(ArrayList<MessageObject> messageObjects, int loadIndex, boolean remove, boolean ignoreDateCheckBeforeRemove) {
+        setFeedAppearance(messageObjects);
         LongSparseArray<MessageObject.GroupedMessages> newGroups = null;
         for (int a = 0; a < messageObjects.size(); a++) {
             MessageObject messageObject = messageObjects.get(a);
@@ -41128,12 +41186,15 @@ public class ChatActivity extends BaseFragment implements
                     messageCell.isSavedPreviewChat = chatMode == MODE_SAVED && isInsideContainer;
                     messageCell.isBot = currentUser != null && currentUser.bot;
                     messageCell.isFeed = isFeed();
+                    if (messageCell.isFeed) {
+                        message.setFeedAppearance(getFeedAppearance());
+                    }
                     messageCell.isMegagroup = ChatObject.isChannel(currentChat) && currentChat.megagroup;
                     messageCell.isForum = ChatObject.isForum(currentChat);
                     messageCell.isMonoForum = ChatObject.isMonoForum(currentChat);
                     messageCell.isForumGeneral = ChatObject.isForum(currentChat) && isTopic && getTopicId() == 1;
                     messageCell.isThreadChat = (threadMessageId != 0 || messageCell.isForum && isTopic) && !messageCell.isMonoForum;
-                    messageCell.hasDiscussion = chatMode != MODE_SCHEDULED && chatMode != MODE_WELCOME_MESSAGES && ChatObject.isChannel(currentChat) && currentChat.has_link && !currentChat.megagroup;
+                    messageCell.hasDiscussion = chatMode != MODE_SCHEDULED && chatMode != MODE_WELCOME_MESSAGES && ChatObject.isChannel(currentChat) && currentChat.has_link && !currentChat.megagroup && (message.feedAppearance & FeedAppearance.HIDE_COMMENTS) == 0;
                     messageCell.isPinned = chatMode == 0 && (isFeed() ? FeedController.getInstance(currentAccount).isPinned(feedFolderId, message) : pinnedMessageObjects.containsKey(message.getId()) || groupedMessages != null && !groupedMessages.messages.isEmpty() && pinnedMessageObjects.containsKey(groupedMessages.messages.get(0).getId()));
                     messageCell.linkedChatId = chatMode != MODE_SCHEDULED && chatMode != MODE_WELCOME_MESSAGES && chatInfo != null ? chatInfo.linked_chat_id : 0;
                     if (chatMode == MODE_SEARCH && searchType == SEARCH_MY_MESSAGES) {

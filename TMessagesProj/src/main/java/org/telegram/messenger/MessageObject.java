@@ -268,6 +268,35 @@ public class MessageObject {
     public boolean resendAsIs;
     public String customReplyName;
     public boolean useCustomPhoto;
+
+    /** How the post looks in the feed, see {@link FeedAppearance}. 0 everywhere else. */
+    public int feedAppearance;
+    /** The sample post in the settings of the feed's look. */
+    public boolean feedPreview;
+
+    public void setFeedAppearance(int appearance) {
+        if (feedAppearance != appearance) {
+            feedAppearance = appearance;
+            layoutCreated = false;
+            forceUpdate = true;
+            reactionsChanged = true;
+        }
+    }
+
+    /** Posts without bubbles are as wide as the screen already. */
+    public boolean isFeedWide() {
+        return (feedAppearance & FeedAppearance.WIDE) != 0 && !isCompactMode() && !AndroidUtilities.isTablet();
+    }
+
+    /** What the place of the share button gives to the post: its margins become the same on both sides. */
+    public int getFeedWideExtra() {
+        return isFeedWide() ? dp(36) : 0;
+    }
+
+    /** The user's own reaction shows the reactions of the post again. */
+    public boolean areFeedReactionsHidden() {
+        return (feedAppearance & FeedAppearance.HIDE_REACTIONS) != 0 && getChoosenReactions().isEmpty();
+    }
     public StringBuilder botButtonsLayout;
     public boolean isRestrictedMessage;
     public long loadedFileSize;
@@ -1415,6 +1444,11 @@ public class MessageObject {
 
             maxSizeWidth = 800;
             int firstSpanAdditionalSize = 200;
+            final boolean feedWide = !messages.isEmpty() && messages.get(0).isFeedWide();
+            if (feedWide) {
+                firstSpanAdditionalSize = (int) Math.ceil(1000f * dp(12) / AndroidUtilities.displaySize.x);
+                maxSizeWidth = 1000 - firstSpanAdditionalSize;
+            }
 
             int count = messages.size();
             if (count == 1) {
@@ -1520,7 +1554,7 @@ public class MessageObject {
                 return;
             }
 
-            if (needShare) {
+            if (needShare && !feedWide) {
                 maxSizeWidth -= 50;
                 firstSpanAdditionalSize += 50;
             }
@@ -8779,7 +8813,7 @@ public class MessageObject {
     }
 
     public boolean needDrawShareButton() {
-        if (isRepostPreview) {
+        if (isRepostPreview || isFeedWide()) {
             return false;
         }
         if (sideMenuEnabled) {
@@ -8869,7 +8903,7 @@ public class MessageObject {
     }
 
     private int getParentWidth() {
-        if (preview && parentWidth > 0)
+        if ((preview || feedPreview) && parentWidth > 0)
             return parentWidth;
         if (AndroidUtilities.isTablet())
             return type == TYPE_ARTICLE ? getTabletChatWidth() : AndroidUtilities.getMinTabletSide();
@@ -8921,7 +8955,7 @@ public class MessageObject {
     /** Plain: a broadcast channel's post: full width, its own one-line header (small avatar, name, time, views). */
     public boolean isCompactChannelPost() {
         if (compactChannelPostState == 0) {
-            compactChannelPostState = getDialogId() < 0 && ChatObject.isChannelAndNotMegaGroup(MessagesController.getInstance(currentAccount).getChat(-getDialogId())) ? (byte) 2 : 1;
+            compactChannelPostState = feedPreview || getDialogId() < 0 && ChatObject.isChannelAndNotMegaGroup(MessagesController.getInstance(currentAccount).getChat(-getDialogId())) ? (byte) 2 : 1;
         }
         return compactChannelPostState == 2;
     }
@@ -8959,7 +8993,7 @@ public class MessageObject {
         final boolean compactIn = generatedWithCompactMode && !isOutOwner();
         final int compactSideMenuWidth = sideMenuEnabled ? dp(ChatActivity.SIDE_MENU_WIDTH) : 0;
         if (hasCode && !isSaved) {
-            maxWidth = generatedWithMinSize - dp(45 + 15);
+            maxWidth = isFeedWide() ? generatedWithMinSize - dp(80) + getFeedWideExtra() : generatedWithMinSize - dp(45 + 15);
             if (compactIn) {
                 maxWidth = generatedWithMinSize - dp(COMPACT_IN_HORIZONTAL_PADDING * 2) - compactSideMenuWidth - getCompactAvatarColumnWidth() - 2 * getCompactWideInset();
             } else if (sideMenuEnabled) {
@@ -8987,7 +9021,7 @@ public class MessageObject {
             }
         } else if (maxWidth == 0) {
             final boolean needDrawAvatarInternal = needDrawAvatarInternal();
-            maxWidth = generatedWithMinSize - dp(type == TYPE_ARTICLE ? 40 : 80);
+            maxWidth = generatedWithMinSize - dp(type == TYPE_ARTICLE ? 40 : 80) + (type == TYPE_ARTICLE ? 0 : getFeedWideExtra());
             if (sideMenuEnabled) {
                 // A rich message fills this width: the side menu shifts its bubble as far as the cell
                 // does (ChatMessageCell#getBackgroundDrawableLeft), one dp more as for the avatar.

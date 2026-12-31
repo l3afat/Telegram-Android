@@ -92,8 +92,8 @@ class ChatMessageAudio {
             maxWidth = AndroidUtilities.getMinTabletSide() - dp(50 + (cell.isSideMenued ? ChatActivity.SIDE_MENU_WIDTH : drawAvatar ? 52 : cell.getCompactAvatarColumnDp()));
             cell.backgroundWidth = Math.min(dp(270), maxWidth);
         } else {
-            maxWidth = cell.getParentWidth() - dp(50 + (cell.isSideMenued ? ChatActivity.SIDE_MENU_WIDTH : drawAvatar ? 52 : cell.getCompactAvatarColumnDp()));
-            cell.backgroundWidth = Math.min(dp(270), maxWidth);
+            maxWidth = cell.getParentWidth() - dp(50 + (cell.isSideMenued ? ChatActivity.SIDE_MENU_WIDTH : drawAvatar ? 52 : cell.getCompactAvatarColumnDp())) + messageObject.getFeedWideExtra();
+            cell.backgroundWidth = messageObject.isFeedWide() ? maxWidth : Math.min(dp(270), maxWidth);
         }
         if (cell.currentPosition != null) {
             cell.backgroundWidth = maxWidth;
