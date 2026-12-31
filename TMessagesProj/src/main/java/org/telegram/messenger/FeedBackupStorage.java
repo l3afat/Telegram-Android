@@ -18,7 +18,7 @@ public interface FeedBackupStorage {
     }
 
     /** Takes the place of the copy that this device has made or loaded before; the copies it does not know about stay. */
-    void save(File file, int themesCount, Utilities.Callback<Boolean> done);
+    void save(File file, Utilities.Callback<Boolean> done);
 
     /** The newest first, null if they could not be requested. */
     void list(Utilities.Callback<ArrayList<Copy>> done);

@@ -21,6 +21,7 @@ import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.R;
 import org.telegram.messenger.Utilities;
+import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.TLObject;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.tgnet.tl.TL_stories;
@@ -174,6 +175,7 @@ public class FeedThemeActivity extends ProfileActivity implements FeedMediaSourc
             searchLoader = null;
         }
         storiesGeneration++;
+        stopProbes();
         stopSimilarChannels();
     }
 
@@ -181,8 +183,10 @@ public class FeedThemeActivity extends ProfileActivity implements FeedMediaSourc
     public View createView(Context context) {
         stopMedia(); // of the previous view
         stories = new ThemeStoriesList(currentAccount, null);
+        loadEmptyTabs();
         final View view = super.createView(context);
         loadStories();
+        probeTabs();
         return view;
     }
 
@@ -197,9 +201,6 @@ public class FeedThemeActivity extends ProfileActivity implements FeedMediaSourc
                 checkOutdated();
             }
             return;
-        }
-        if (id == NotificationCenter.channelRecommendationsLoaded) {
-            onSimilarChannelsLoaded((Long) args[0]);
         }
         super.didReceivedNotification(id, account, args);
     }
@@ -216,8 +217,11 @@ public class FeedThemeActivity extends ProfileActivity implements FeedMediaSourc
         updateHeader();
         stopMedia();
         stories = new ThemeStoriesList(currentAccount, null);
+        loadEmptyTabs();
+        sharedMediaLayout.onFeedTabsChanged();
         sharedMediaLayout.reloadFeed();
         loadStories();
+        probeTabs();
         updateSelectedMediaTabText();
     }
 
@@ -232,6 +236,9 @@ public class FeedThemeActivity extends ProfileActivity implements FeedMediaSourc
         if (fragmentView != null && updateTheme()) {
             updateHeader();
             checkOutdated();
+        }
+        if (similarRetryDelayed) {
+            retrySimilarChannels();
         }
     }
 
@@ -279,7 +286,7 @@ public class FeedThemeActivity extends ProfileActivity implements FeedMediaSourc
 
     @Override
     protected boolean canEditTheme() {
-        return !isRecommendations();
+        return true;
     }
 
     @Override
@@ -334,8 +341,11 @@ public class FeedThemeActivity extends ProfileActivity implements FeedMediaSourc
 
     @Override
     public void updateSelectedMediaTabText() {
+        if (similarRetryDelayed) {
+            AndroidUtilities.runOnUIThread(similarRetry); // the tab may be open now
+        }
         if (sharedMediaLayout != null && sharedMediaLayout.getClosestTab() == SharedMediaLayout.TAB_RECOMMENDED_CHANNELS) {
-            setMediaCounterText(similarChannels == null ? getString(R.string.SimilarChannelsTab) : formatPluralString("Channels", similarChannels.size()));
+            setMediaCounterText(similarChannels == null || similarChannels.isEmpty() && similarLoading ? getString(R.string.SimilarChannelsTab) : formatPluralString("Channels", similarChannels.size()));
         } else {
             super.updateSelectedMediaTabText();
         }
@@ -541,33 +551,151 @@ public class FeedThemeActivity extends ProfileActivity implements FeedMediaSourc
         return true;
     }
 
+    // the tabs: the empty ones are not shown
+
+    private HashSet<Integer> emptyTabs = new HashSet<>();
+    /** Of the tab with this type of media, while it is not known whether there are any. */
+    private final HashMap<Integer, FeedMediaLoader> probes = new HashMap<>();
+
     @Override
     public ArrayList<Integer> getTabs() {
-        return getController().getMediaTabs();
+        final ArrayList<Integer> tabs = getController().getMediaTabs(themeId);
+        tabs.removeAll(emptyTabs);
+        if (tabs.isEmpty()) {
+            tabs.add(SharedMediaLayout.TAB_PHOTOVIDEO); // it says that there is nothing
+        }
+        return tabs;
     }
 
     @Override
     public void setTabs(ArrayList<Integer> tabs) {
-        getController().setMediaTabs(tabs);
+        getController().setMediaTabs(themeId, tabs);
+    }
+
+    /** As they were the last time, until it is known. */
+    private void loadEmptyTabs() {
+        final HashSet<Integer> known = getController().getEmptyTabs(themeId);
+        emptyTabs = known != null ? known : new HashSet<>();
+        if (getController().hasNoSimilarChannels(themeId) || getController().getChannels(themeId).isEmpty() && !isWaitingForRecommendations()) {
+            emptyTabs.add(SharedMediaLayout.TAB_RECOMMENDED_CHANNELS);
+        } else {
+            emptyTabs.remove(SharedMediaLayout.TAB_RECOMMENDED_CHANNELS);
+        }
+    }
+
+    private void stopProbes() {
+        for (FeedMediaLoader probe : probes.values()) {
+            probe.destroy();
+        }
+        probes.clear();
+    }
+
+    private void probeTabs() {
+        stopProbes();
+        if (isWaitingForRecommendations() || isHidden()) {
+            return;
+        }
+        final ArrayList<Integer> types = new ArrayList<>();
+        for (int tab : getController().getMediaTabs(themeId)) {
+            if (tab != SharedMediaLayout.TAB_STORIES && tab != SharedMediaLayout.TAB_RECOMMENDED_CHANNELS) {
+                types.add(tab); // the same number as of its media
+                probes.put(tab, new FeedMediaLoader(currentAccount, themeId, getFilter(tab), ""));
+            }
+        }
+        final HashSet<Integer> empty = new HashSet<>();
+        final HashSet<Integer> found = new HashSet<>();
+        for (int type : types) {
+            final FeedMediaLoader probe = probes.get(type);
+            // later: the recommendations answer at once
+            AndroidUtilities.runOnUIThread(() -> {
+                if (probes.get(type) != probe) {
+                    return;
+                }
+                probe.probe((hasMedia, known) -> {
+                    if (probes.get(type) != probe) {
+                        return;
+                    }
+                    probes.remove(type);
+                    if (hasMedia) {
+                        found.add(type);
+                    } else if (known) {
+                        empty.add(type);
+                    }
+                    if (probes.isEmpty()) {
+                        updateEmptyTabs(empty, found); // all at once
+                    }
+                });
+            });
+        }
+    }
+
+    private void updateEmptyTabs(HashSet<Integer> empty, HashSet<Integer> found) {
+        final HashSet<Integer> was = new HashSet<>(emptyTabs);
+        emptyTabs.addAll(empty);
+        emptyTabs.removeAll(found);
+        if (was.equals(emptyTabs) && getController().getEmptyTabs(themeId) != null) {
+            return;
+        }
+        getController().setEmptyTabs(themeId, emptyTabs);
+        if (sharedMediaLayout != null && !was.equals(emptyTabs)) {
+            sharedMediaLayout.onFeedTabsChanged();
+        }
+    }
+
+    private static HashSet<Integer> setOf(boolean filled, int tab) {
+        final HashSet<Integer> result = new HashSet<>();
+        if (filled) {
+            result.add(tab);
+        }
+        return result;
     }
 
     // similar channels: of all the channels of the theme, those that are similar to several of them come first
 
+    /** After an error the request is repeated after these pauses, or later if Telegram asks to wait. An empty answer is an answer. */
+    private static final int[] SIMILAR_PAUSES = {5, 30, 120};
+
     private final ArrayDeque<Long> similarQueue = new ArrayDeque<>();
-    private final HashSet<Long> similarRequested = new HashSet<>();
+    /** To the ids of their requests. */
+    private final HashMap<Long, Integer> similarRequested = new HashMap<>();
     private final HashMap<Long, Float> similarScores = new HashMap<>();
+    private final ArrayList<Long> similarFailed = new ArrayList<>();
     @Nullable
     private ArrayList<TLRPC.Chat> similarChannels;
     private boolean similarLoading;
-    private final Runnable similarTimeout = this::finishSimilarChannels;
+    private int similarRetries;
+    /** Seconds that Telegram has asked to wait. */
+    private int similarWait;
+    /** The time to repeat has come while the tab was not open. */
+    private boolean similarRetryDelayed;
+    private int similarGeneration;
+    private final Runnable similarTimeout = this::onSimilarTimeout;
+    private final Runnable similarRetry = this::retrySimilarChannels;
 
     private void stopSimilarChannels() {
         AndroidUtilities.cancelRunOnUIThread(similarTimeout);
+        AndroidUtilities.cancelRunOnUIThread(similarRetry);
+        cancelSimilarRequests();
+        similarGeneration++;
         similarQueue.clear();
-        similarRequested.clear();
         similarScores.clear();
+        similarFailed.clear();
         similarChannels = null;
         similarLoading = false;
+        similarRetries = 0;
+        similarWait = 0;
+        similarRetryDelayed = false;
+    }
+
+    private void cancelSimilarRequests() {
+        for (int requestId : similarRequested.values()) {
+            getConnectionsManager().cancelRequest(requestId, true);
+        }
+        similarRequested.clear();
+    }
+
+    private boolean isSimilarTabOpen() {
+        return !isPaused && sharedMediaLayout != null && sharedMediaLayout.getClosestTab() == SharedMediaLayout.TAB_RECOMMENDED_CHANNELS;
     }
 
     @Override
@@ -579,20 +707,38 @@ public class FeedThemeActivity extends ProfileActivity implements FeedMediaSourc
         if (!isHidden()) {
             similarQueue.addAll(getController().getChannels(themeId));
         }
-        AndroidUtilities.runOnUIThread(this::requestSimilarChannels);
+        final int generation = similarGeneration;
+        AndroidUtilities.runOnUIThread(() -> {
+            if (generation == similarGeneration) {
+                requestSimilarChannels();
+            }
+        });
+    }
+
+    private void retrySimilarChannels() {
+        AndroidUtilities.cancelRunOnUIThread(similarRetry);
+        if (!similarLoading || similarFailed.isEmpty()) {
+            return;
+        }
+        similarRetryDelayed = !isSimilarTabOpen();
+        if (similarRetryDelayed) {
+            return;
+        }
+        similarRetries++;
+        similarWait = 0;
+        similarQueue.addAll(similarFailed);
+        similarFailed.clear();
+        requestSimilarChannels();
     }
 
     private void requestSimilarChannels() {
-        if (!similarLoading) {
-            return;
-        }
         while (similarRequested.size() < SIMILAR_REQUESTS && !similarQueue.isEmpty()) {
             final long dialogId = similarQueue.poll();
-            final MessagesController.ChannelRecommendations found = getMessagesController().getChannelRecommendations(dialogId);
-            if (found != null) {
+            final MessagesController.ChannelRecommendations found = getMessagesController().getCachedChannelRecommendations(dialogId);
+            if (found != null && found.wasPremium == getUserConfig().isPremium()) {
                 addSimilarChannels(found);
             } else {
-                similarRequested.add(dialogId);
+                requestSimilarChannels(dialogId);
             }
         }
         AndroidUtilities.cancelRunOnUIThread(similarTimeout);
@@ -603,15 +749,38 @@ public class FeedThemeActivity extends ProfileActivity implements FeedMediaSourc
         }
     }
 
-    private void onSimilarChannelsLoaded(long dialogId) {
-        if (!similarLoading || !similarRequested.remove(dialogId)) {
-            return;
-        }
-        final MessagesController.ChannelRecommendations found = getMessagesController().getCachedChannelRecommendations(dialogId);
-        if (found != null) {
-            addSimilarChannels(found);
-        }
-        requestSimilarChannels();
+    private void requestSimilarChannels(long dialogId) {
+        final TLRPC.TL_channels_getChannelRecommendations req = new TLRPC.TL_channels_getChannelRecommendations();
+        req.flags |= 1;
+        req.channel = getMessagesController().getInputChannel(-dialogId);
+        final int generation = similarGeneration;
+        final int requestId = getConnectionsManager().sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
+            if (generation != similarGeneration || similarRequested.remove(dialogId) == null) {
+                return;
+            }
+            if (response instanceof TLRPC.messages_Chats) {
+                addSimilarChannels(getMessagesController().cacheChannelRecommendations(dialogId, (TLRPC.messages_Chats) response));
+            } else {
+                similarFailed.add(dialogId);
+                if (error != null && error.text != null && error.text.startsWith("FLOOD_WAIT_")) {
+                    // nothing more is sent until then
+                    similarWait = Math.max(similarWait, Utilities.parseInt(error.text));
+                    similarFailed.addAll(similarQueue);
+                    similarQueue.clear();
+                }
+            }
+            requestSimilarChannels();
+        }), ConnectionsManager.RequestFlagFailOnServerErrors | ConnectionsManager.RequestFlagDoNotWaitFloodWait);
+        similarRequested.put(dialogId, requestId);
+    }
+
+    private void onSimilarTimeout() {
+        final ArrayList<Long> silent = new ArrayList<>(similarRequested.keySet());
+        cancelSimilarRequests();
+        similarFailed.addAll(silent);
+        similarFailed.addAll(similarQueue); // most likely there is no connection
+        similarQueue.clear();
+        finishSimilarChannels();
     }
 
     private void addSimilarChannels(MessagesController.ChannelRecommendations found) {
@@ -625,14 +794,9 @@ public class FeedThemeActivity extends ProfileActivity implements FeedMediaSourc
         }
     }
 
-    /** With what has come, if some channels have not answered. */
+    /** All have answered, or have failed to: then what has come is shown until they are asked again. */
     private void finishSimilarChannels() {
         AndroidUtilities.cancelRunOnUIThread(similarTimeout);
-        similarRequested.clear();
-        if (!similarQueue.isEmpty()) {
-            requestSimilarChannels();
-            return;
-        }
         final ArrayList<Long> channels = getController().getChannels(themeId);
         final ArrayList<TLRPC.Chat> result = new ArrayList<>();
         for (long id : similarScores.keySet()) {
@@ -646,7 +810,16 @@ public class FeedThemeActivity extends ProfileActivity implements FeedMediaSourc
             return order != 0 ? order : Long.compare(b.id, a.id);
         });
         similarChannels = new ArrayList<>(result.subList(0, Math.min(result.size(), MAX_SIMILAR_CHANNELS)));
-        similarLoading = false;
+        if (!similarFailed.isEmpty() && similarRetries < SIMILAR_PAUSES.length) {
+            AndroidUtilities.cancelRunOnUIThread(similarRetry);
+            AndroidUtilities.runOnUIThread(similarRetry, Math.max(SIMILAR_PAUSES[similarRetries], similarWait + 1) * 1000L);
+        } else {
+            similarLoading = false;
+            if (similarFailed.isEmpty() && !channels.isEmpty() && !isHidden()) {
+                // the open tab stays, it is hidden the next time
+                getController().setNoSimilarChannels(themeId, similarChannels.isEmpty());
+            }
+        }
         if (sharedMediaLayout != null) {
             sharedMediaLayout.updateFeedSimilarChannels();
             updateSelectedMediaTabText();
@@ -676,8 +849,8 @@ public class FeedThemeActivity extends ProfileActivity implements FeedMediaSourc
 
     private void loadStories() {
         final int generation = ++storiesGeneration;
-        if (isWaitingForRecommendations()) {
-            return;
+        if (isRecommendations()) {
+            return; // without this tab
         }
         final ArrayList<TL_stories.StoryItem> found = new ArrayList<>();
         final ArrayList<Long> channels = new ArrayList<>();
@@ -727,6 +900,7 @@ public class FeedThemeActivity extends ProfileActivity implements FeedMediaSourc
         if (sharedMediaLayout != null) {
             sharedMediaLayout.updateFeedStories();
             updateSelectedMediaTabText();
+            updateEmptyTabs(setOf(found.isEmpty(), SharedMediaLayout.TAB_STORIES), setOf(!found.isEmpty(), SharedMediaLayout.TAB_STORIES));
         }
     }
 

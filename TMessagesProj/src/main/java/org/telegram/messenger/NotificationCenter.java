@@ -398,6 +398,7 @@ public class NotificationCenter {
     public static final int feedFiltersUpdated = totalEvents++;
     public static final int feedPinsUpdated = totalEvents++;
     public static final int feedRecommendationsUpdated = totalEvents++;
+    public static final int feedBackupUpdated = totalEvents++;
     public static final int feedPostsHidden = totalEvents++; // args: dialogId, fromId (exclusive), toId (inclusive)
 
     public static boolean alreadyLogged;

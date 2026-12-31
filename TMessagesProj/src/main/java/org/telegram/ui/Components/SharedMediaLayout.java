@@ -1538,6 +1538,18 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
         }
     }
 
+    private final Runnable feedTabsRunnable = this::onFeedTabsChanged;
+
+    /** It is known now which of the tabs are empty. */
+    public void onFeedTabsChanged() {
+        AndroidUtilities.cancelRunOnUIThread(feedTabsRunnable);
+        if (isAttachedToWindow() && (isFeedTabsReordering() || startedTracking || tabsAnimationInProgress || scrollSlidingTextTabStrip.isAnimatingIndicator() || mediaPages[1].getVisibility() == View.VISIBLE)) {
+            AndroidUtilities.runOnUIThread(feedTabsRunnable, 300);
+            return;
+        }
+        updateFeedTabs();
+    }
+
     private void updateFeedTabs() {
         final ArrayList<Integer> tabs = getFeed().getTabs();
         if (!tabs.equals(scrollSlidingTextTabStrip.getTabIds())) {
@@ -1554,6 +1566,15 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
                 scrollSlidingTextTabStrip.addTextTab(id, name, cache);
             }
             firstTab = tabs.get(0);
+            if (!tabs.contains(getSelectedTab())) {
+                scrollSlidingTextTabStrip.setInitialTabId(firstTab); // the open one is empty
+                if (mediaPages[0].selectedType != firstTab && profileActivity.getFragmentView() != null) {
+                    mediaPages[0].selectedType = firstTab;
+                    switchToCurrentSelectedMode(false);
+                    delegate.updateSelectedMediaTabText();
+                }
+            }
+            scrollSlidingTextTabStrip.requestLayout();
         }
         final int id = getSelectedTab();
         if (id >= 0) {
@@ -2600,7 +2621,7 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
             };
         } else if (profileActivity instanceof ProfileActivity && simpleActionBar != null) {
             // the glass header has its own confirm button: shown only while reordering
-            reorderDoneButton = simpleActionBar.createDoneButton(REORDER_DONE_BUTTON_ID, getString(R.string.Save));
+            reorderDoneButton = simpleActionBar.createDoneButton(REORDER_DONE_BUTTON_ID, getString(getFeed() != null ? R.string.Done : R.string.Save));
             reorderDoneButton.setActive(true, false);
             reorderDoneButton.setShown(false, false);
         }
@@ -4608,13 +4629,20 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
             @Override
             public void onReordered() {
                 getFeed().setTabs(scrollSlidingTextTabStrip.getTabIds());
+                firstTab = scrollSlidingTextTabStrip.getFirstTabId();
             }
 
             @Override
             public boolean showOptions(int page, View view) {
                 if (profileActivity == null) return false;
                 if (getFeed() != null) {
-                    scrollSlidingTextTabStrip.startReordering(view);
+                    if (scrollSlidingTextTabStrip.getTabsCount() < 2) {
+                        return false;
+                    }
+                    ItemOptions.makeOptions(profileActivity, view)
+                        .setScrimViewBackground(Theme.createRoundRectDrawable(dp(24), Theme.getCardColor(resourcesProvider)))
+                        .add(R.drawable.tabs_reorder, getString(R.string.FilterReorder), () -> setFeedTabsReordering(true))
+                        .show();
                     return true;
                 }
                 final boolean isChannel = isBroadcastChannelProfile();
@@ -5132,8 +5160,26 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
     public static final int REORDER_DONE_BUTTON_ID = 0x5EED_0D0E;
     private SimpleActionBarDoneButton reorderDoneButton;
 
+    /** The order is saved after each move. */
+    public void setFeedTabsReordering(boolean reordering) {
+        if (scrollSlidingTextTabStrip.isReordering() == reordering) {
+            return;
+        }
+        scrollSlidingTextTabStrip.setReorderingByHold(reordering);
+        setReorderSaveShown(reordering);
+        updateOptionsSearch();
+        onReorderingChanged();
+    }
+
+    private boolean isFeedTabsReordering() {
+        return getFeed() != null && scrollSlidingTextTabStrip != null && scrollSlidingTextTabStrip.isReordering();
+    }
+
     /** Ends the reordering of the gifts, their collections or the story albums, sending the new order. */
     public void onReorderSavePressed() {
+        if (isFeedTabsReordering()) {
+            setFeedTabsReordering(false);
+        }
         if (giftsContainer != null && giftsContainer.isReordering()) {
             giftsContainer.resetReordering();
         }
@@ -5256,7 +5302,7 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
      * while selected. The profile then gives its touches to the media and keeps them pinned to the top.
      */
     public boolean isDragMode() {
-        if (isReordering()) {
+        if (isReordering() && !isFeedTabsReordering()) {
             return true;
         }
         final int tab = getClosestTab();
@@ -5264,7 +5310,7 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
     }
 
     public boolean isReordering() {
-        return giftsContainer != null && giftsContainer.isReordering() || storiesContainer != null && storiesContainer.isReordering();
+        return isFeedTabsReordering() || giftsContainer != null && giftsContainer.isReordering() || storiesContainer != null && storiesContainer.isReordering();
     }
 
     protected void onReorderingChanged() {
@@ -5856,6 +5902,9 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
     }
 
     private boolean prepareForMoving(MotionEvent ev, boolean forward) {
+        if (isFeedTabsReordering()) {
+            return false;
+        }
         int id = getNextPageId(forward);  // scrollSlidingTextTabStrip.getNextPageId(forward);
         if (id < 0) {
             return false;

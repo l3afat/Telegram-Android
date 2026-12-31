@@ -35,7 +35,7 @@ public class FeedBackupSavedMessages extends BaseController implements FeedBacku
     }
 
     @Override
-    public void save(File file, int themesCount, Utilities.Callback<Boolean> done) {
+    public void save(File file, Utilities.Callback<Boolean> done) {
         getFileLoader().uploadFile(file.getAbsolutePath(), inputFile -> {
             if (inputFile == null) {
                 done.run(false);
@@ -48,16 +48,16 @@ public class FeedBackupSavedMessages extends BaseController implements FeedBacku
             final TLRPC.TL_documentAttributeFilename name = new TLRPC.TL_documentAttributeFilename();
             name.file_name = FILE_NAME;
             media.attributes.add(name);
-            final String caption = LocaleController.formatString(R.string.FeedBackupCaption, themesCount);
+            final String caption = LocaleController.getString(R.string.FeedBackupCaption);
             if (getMessageId() != 0) {
-                edit(file, themesCount, media, caption, done);
+                edit(file, media, caption, done);
             } else {
                 send(media, caption, done);
             }
         });
     }
 
-    private void edit(File file, int themesCount, TLRPC.InputMedia media, String caption, Utilities.Callback<Boolean> done) {
+    private void edit(File file, TLRPC.InputMedia media, String caption, Utilities.Callback<Boolean> done) {
         final TLRPC.TL_messages_editMessage req = new TLRPC.TL_messages_editMessage();
         req.peer = getPeer();
         req.id = getMessageId();
@@ -72,7 +72,7 @@ public class FeedBackupSavedMessages extends BaseController implements FeedBacku
             AndroidUtilities.runOnUIThread(() -> {
                 if (error != null && error.code == 400 && !"MESSAGE_NOT_MODIFIED".equals(error.text)) {
                     setMessageId(0); // the user has deleted the message: a new one is sent
-                    save(file, themesCount, done);
+                    save(file, done);
                 } else {
                     done.run(error == null || error.code == 400);
                 }

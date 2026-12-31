@@ -22202,6 +22202,22 @@ public class MessagesController extends BaseController implements NotificationCe
         return rec;
     }
 
+    /** For the feed: it asks by itself, to know about the errors. */
+    public ChannelRecommendations cacheChannelRecommendations(long dialogId, TLRPC.messages_Chats res) {
+        putChats(res.chats, false);
+        final ChannelRecommendations rec = new ChannelRecommendations();
+        rec.wasPremium = getUserConfig().isPremium();
+        rec.chats.addAll(res.chats);
+        if (res instanceof TLRPC.TL_messages_chatsSlice) {
+            rec.more = Math.max(0, ((TLRPC.TL_messages_chatsSlice) res).count - res.chats.size());
+        }
+        if (cachedChannelRecommendations == null) {
+            cachedChannelRecommendations = new HashMap<>();
+        }
+        cachedChannelRecommendations.put(dialogId, rec);
+        return rec;
+    }
+
     private HashSet<Long> loadingReactionTags;
     private LongSparseArray<TLRPC.TL_messages_savedReactionsTags> reactionTags;
 

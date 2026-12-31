@@ -6541,6 +6541,10 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
     }
 
     private void stopTabsReorder() {
+        if (isTheme()) {
+            sharedMediaLayout.setFeedTabsReordering(false);
+            return;
+        }
         sharedMediaLayout.scrollSlidingTextTabStrip.setReordering(false);
         sharedMediaLayout.sendTabsOrder();
         sharedMediaLayout.updateTabs(true);

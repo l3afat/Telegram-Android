@@ -165,6 +165,8 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
     @Override
     public boolean onFragmentCreate() {
         getFeed().openMainFolder();
+        restorer = new FeedDataRestorer(this);
+        getNotificationCenter().addWeakObserver(this, NotificationCenter.feedBackupUpdated);
         getNotificationCenter().addWeakObserver(this, NotificationCenter.feedFoldersUpdated);
         getNotificationCenter().addWeakObserver(this, NotificationCenter.feedFiltersUpdated);
         getNotificationCenter().addWeakObserver(this, NotificationCenter.feedRecommendationsUpdated);
@@ -179,6 +181,7 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
 
     @Override
     public void onFragmentDestroy() {
+        getNotificationCenter().removeObserver(this, NotificationCenter.feedBackupUpdated);
         getNotificationCenter().removeObserver(this, NotificationCenter.feedFoldersUpdated);
         getNotificationCenter().removeObserver(this, NotificationCenter.feedFiltersUpdated);
         getNotificationCenter().removeObserver(this, NotificationCenter.feedRecommendationsUpdated);
@@ -582,6 +585,8 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
             getFeed().onFoldersReordered();
         }
     }
+
+    private FeedDataRestorer restorer;
 
     private boolean hasTabs() {
         return !getFeed().getFolders().isEmpty();
@@ -1361,6 +1366,10 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
             updateTabs(true);
             updateFolderInfo();
             checkPage();
+        } else if (id == NotificationCenter.feedBackupUpdated) {
+            if (resumed && fullyVisible) {
+                restorer.ask();
+            }
         } else if (id == NotificationCenter.feedFiltersUpdated) {
             onFiltersChanged();
         } else if (id == NotificationCenter.feedRecommendationsUpdated) {
@@ -1579,6 +1588,8 @@ public class FeedActivity extends BaseFragment implements MainTabsActivity.TabFr
                 page.chat.onBecomeFullyVisible();
             }
         }
+        getFeed().getBackup().find();
+        restorer.ask();
     }
 
     @Override

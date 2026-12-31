@@ -7,12 +7,14 @@ import org.telegram.messenger.FeedFilters;
 import org.telegram.messenger.FeedRecommendations;
 import org.telegram.messenger.FileLoader;
 import org.telegram.messenger.MessageObject;
+import org.telegram.messenger.Utilities;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.TLObject;
 import org.telegram.tgnet.TLRPC;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 
 /**
@@ -23,6 +25,8 @@ import java.util.HashSet;
 public class FeedMediaLoader extends BaseController {
 
     private static final int MAX_CHANNELS = 20;
+    private static final int MAX_PROBED_CHANNELS = 3;
+    private static final int MAX_PROBED_PAGES = 5;
     private static final int MAX_REQUESTS = 8;
     private static final int CHANNEL_PAGE = 50;
     private static final int GLOBAL_PAGE = 100;
@@ -58,6 +62,9 @@ public class FeedMediaLoader extends BaseController {
     private final HashSet<Long> channels = new HashSet<>();
     private final ArrayList<TLRPC.Message> page = new ArrayList<>();
     private boolean started;
+    private boolean probe;
+    private int pages;
+    private boolean uncertain;
     private boolean destroyed;
     private int target;
     private OnLoaded callback;
@@ -75,6 +82,12 @@ public class FeedMediaLoader extends BaseController {
         this.folderId = folderId;
         this.filter = filter;
         this.query = query;
+    }
+
+    /** Only finds out whether there is anything at all: with as few requests as possible. */
+    public void probe(Utilities.Callback2<Boolean, Boolean> onFound) {
+        probe = true;
+        load(1, (messages, ended) -> onFound.run(!messages.isEmpty(), !uncertain));
     }
 
     public void load(int count, OnLoaded onLoaded) {
@@ -108,6 +121,7 @@ public class FeedMediaLoader extends BaseController {
                     messages.add(message);
                 }
             }
+            Collections.sort(messages, (a, b) -> Integer.compare(b.date, a.date)); // they are in the order in which they were chosen
             addVisible(source, messages);
             sources.add(source);
             return;
@@ -117,7 +131,7 @@ public class FeedMediaLoader extends BaseController {
                 channels.add(dialogId);
             }
         }
-        if (channels.size() > MAX_CHANNELS) {
+        if (channels.size() > (probe ? MAX_PROBED_CHANNELS : MAX_CHANNELS)) {
             sources.add(new Source(0));
         } else {
             for (long dialogId : channels) {
@@ -295,6 +309,12 @@ public class FeedMediaLoader extends BaseController {
                     source.offsetId = last.id;
                 }
                 addVisible(source, res.messages);
+                if (probe && source.found.isEmpty() && !source.ended && ++pages >= MAX_PROBED_PAGES) {
+                    source.ended = true;
+                    uncertain = true;
+                }
+            } else {
+                uncertain = true;
             }
             pump();
         }));

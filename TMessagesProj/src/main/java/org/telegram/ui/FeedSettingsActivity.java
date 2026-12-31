@@ -10,33 +10,42 @@ import android.graphics.Canvas;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.drawable.Drawable;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.TextUtils;
+import android.text.style.ForegroundColorSpan;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
+import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.Emoji;
-import org.telegram.messenger.FeedBackup;
-import org.telegram.messenger.FeedBackupStorage;
 import org.telegram.messenger.FeedController;
 import org.telegram.messenger.FeedFilters;
 import org.telegram.messenger.FeedRecommendations;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.MessagesController;
+import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.R;
-import org.telegram.messenger.Utilities;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
+import org.telegram.ui.ActionBar.BottomSheet;
 import org.telegram.ui.ActionBar.SimpleTextView;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.ActionBar.ThemeBind;
+import org.telegram.ui.Cells.HeaderCell;
 import org.telegram.ui.Cells.TextCell;
+import org.telegram.ui.Cells.TextCheckBoxCell;
 import org.telegram.ui.Components.AlertsCreator;
 import org.telegram.ui.Components.AnimatedEmojiDrawable;
-import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.CombinedDrawable;
 import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
@@ -47,22 +56,45 @@ import org.telegram.ui.Components.UniversalFragment;
 import org.telegram.ui.Components.UniversalRecyclerView;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 
 /** Settings of the whole feed, opened from its header. */
-public class FeedSettingsActivity extends UniversalFragment {
+public class FeedSettingsActivity extends UniversalFragment implements NotificationCenter.NotificationCenterDelegate {
 
     private static final int ID_FILTERS = 1;
     private static final int ID_CREATE_THEME = 2;
     private static final int ID_MAIN_THEME = 3;
     private static final int ID_COUNTER = 4;
-    private static final int ID_SAVE = 5;
-    private static final int ID_LOAD = 6;
-    private static final int ID_SAVE_AUTO = 7;
+    private static final int ID_RESTORE = 5;
 
     private Drawable addIcon;
+    private FeedDataRestorer restorer;
 
     private FeedController getFeed() {
         return FeedController.getInstance(currentAccount);
+    }
+
+    @Override
+    public boolean onFragmentCreate() {
+        restorer = new FeedDataRestorer(this);
+        getNotificationCenter().addObserver(this, NotificationCenter.feedBackupUpdated);
+        getNotificationCenter().addObserver(this, NotificationCenter.feedFoldersUpdated);
+        getFeed().getBackup().find();
+        return super.onFragmentCreate();
+    }
+
+    @Override
+    public void onFragmentDestroy() {
+        super.onFragmentDestroy();
+        getNotificationCenter().removeObserver(this, NotificationCenter.feedBackupUpdated);
+        getNotificationCenter().removeObserver(this, NotificationCenter.feedFoldersUpdated);
+    }
+
+    @Override
+    public void didReceivedNotification(int id, int account, Object... args) {
+        if (listView != null) {
+            listView.adapter.update(id == NotificationCenter.feedBackupUpdated);
+        }
     }
 
     @Override
@@ -135,15 +167,51 @@ public class FeedSettingsActivity extends UniversalFragment {
         items.add(UItem.asButton(ID_MAIN_THEME, getString(R.string.FeedMainTheme), getMainThemeName()));
         items.add(UItem.asShadow(getString(R.string.FeedMainThemeInfo)));
 
-        items.add(UItem.asButtonCheck(ID_COUNTER, getString(R.string.FeedCounter), getString(R.string.FeedCounterInfo)).setChecked(getFeed().isCounterEnabled()));
-        items.add(UItem.asShadow(null));
+        items.add(UItem.asButtonCheck(ID_COUNTER, getString(R.string.FeedCounter), getCounterInfo()).setChecked(getFeed().isCounterEnabled()));
+        items.add(UItem.asShadow(getString(R.string.FeedCounterInfo)));
 
-        final int lastTime = getFeed().getBackup().getLastTime();
-        items.add(UItem.asHeader(getString(R.string.FeedBackup)));
-        items.add(UItem.asButton(ID_SAVE, getString(R.string.FeedBackupSave)));
-        items.add(UItem.asButton(ID_LOAD, getString(R.string.FeedBackupLoad)));
-        items.add(UItem.asCheck(ID_SAVE_AUTO, getString(R.string.FeedBackupAuto)).setChecked(getFeed().getBackup().isAutomatic()));
-        items.add(UItem.asShadow(getString(R.string.FeedBackupInfo) + (lastTime != 0 ? "\n\n" + formatString(R.string.FeedBackupLast, LocaleController.formatDateTime(lastTime, true)) : "")));
+        if (getFeed().getBackup().getLastTime() != 0) {
+            items.add(UItem.asButton(ID_RESTORE, getString(R.string.FeedBackupRestore)).accent());
+            items.add(UItem.asShadow(getBackupInfo()));
+        }
+    }
+
+    private CharSequence getCounterInfo() {
+        if (!getFeed().isCounterEnabled()) {
+            return getString(R.string.FeedCounterOff);
+        }
+        final ArrayList<String> names = new ArrayList<>();
+        boolean allOwn = true;
+        for (MessagesController.DialogFilter theme : getFeed().getOwnFolders()) {
+            if (getFeed().isFolderCounted(theme.id)) {
+                names.add(theme.name);
+            } else {
+                allOwn = false;
+            }
+        }
+        final boolean recommendations = getFeed().hasRecommendations() && getFeed().isFolderCounted(FeedRecommendations.FOLDER_ID);
+        if (allOwn) {
+            return getString(recommendations ? R.string.FeedCounterAll : R.string.FeedCounterOwn);
+        }
+        if (recommendations) {
+            names.add(getString(R.string.FeedRecommendations));
+        }
+        return names.isEmpty() ? getString(R.string.FeedCounterNone) : TextUtils.join(", ", names);
+    }
+
+    private CharSequence getBackupInfo() {
+        final String date = FeedDataRestorer.formatDate(getFeed().getBackup().getLastTime());
+        int count = getFeed().getBackup().getLastThemesCount();
+        if (count < 0) {
+            count = getFeed().getOwnFolders().size();
+        }
+        final String text = formatString(R.string.FeedBackupContents, date, FeedDataRestorer.formatThemes(count));
+        final SpannableString info = new SpannableString(text);
+        final int start = text.indexOf(date);
+        if (start >= 0) {
+            info.setSpan(new ForegroundColorSpan(getThemedColor(Theme.key_windowBackgroundWhiteBlueText2)), start, start + date.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        return info;
     }
 
     /** Only the recommendations can be hidden. */
@@ -168,113 +236,87 @@ public class FeedSettingsActivity extends UniversalFragment {
         } else if (item.id == ID_CREATE_THEME) {
             presentFragment(FilterCreateActivity.ofFeed(null, null));
         } else if (item.id == ID_COUNTER) {
-            getFeed().setCounterEnabled(!getFeed().isCounterEnabled());
-            listView.adapter.update(true);
-        } else if (item.id == ID_SAVE_AUTO) {
-            getFeed().getBackup().setAutomatic(!getFeed().getBackup().isAutomatic());
-            listView.adapter.update(true);
-        } else if (item.id == ID_SAVE) {
-            saveThemes();
-        } else if (item.id == ID_LOAD) {
-            chooseCopy();
-        }
-    }
-
-    // a copy of the themes
-
-    private AlertDialog progressDialog;
-
-    /** @return a wrapper that closes the progress, and does nothing if the user has closed it before */
-    private <T> Utilities.Callback<T> withProgress(Utilities.Callback<T> done) {
-        final AlertDialog dialog = new AlertDialog(getParentActivity(), AlertDialog.ALERT_TYPE_SPINNER, getResourceProvider());
-        final boolean[] cancelled = new boolean[1];
-        dialog.setOnCancelListener(d -> {
-            cancelled[0] = true;
-            progressDialog = null;
-            getFeed().getBackup().cancelRestore();
-        });
-        dialog.showDelayed(300);
-        progressDialog = dialog;
-        return result -> {
-            dialog.dismiss();
-            if (progressDialog == dialog) {
-                progressDialog = null;
-            }
-            if (!cancelled[0] && getParentActivity() != null && fragmentView != null) {
-                done.run(result);
-            }
-        };
-    }
-
-    private void showResult(boolean success, CharSequence text) {
-        BulletinFactory.of(this).createSimpleBulletin(success ? R.raw.contact_check : R.raw.error, text, 3).show();
-    }
-
-    private void saveThemes() {
-        if (getParentActivity() == null || progressDialog != null) {
-            return;
-        }
-        if (getFeed().getOwnFolders().isEmpty()) {
-            showResult(false, getString(R.string.FeedBackupNothing));
-            return;
-        }
-        getFeed().getBackup().save(withProgress(success -> {
-            showResult(success, getString(success ? R.string.FeedBackupSaved : R.string.FeedBackupSaveFailed));
-            listView.adapter.update(true);
-        }));
-    }
-
-    private void chooseCopy() {
-        if (getParentActivity() == null || progressDialog != null) {
-            return;
-        }
-        getFeed().getBackup().list(withProgress(copies -> {
-            if (copies == null) {
-                showResult(false, getString(R.string.FeedBackupLoadFailed));
-            } else if (copies.isEmpty()) {
-                showResult(false, getString(R.string.FeedBackupNotFound));
-            } else if (copies.size() == 1) {
-                loadCopy(copies.get(0));
+            // the switch and the row itself are separate, as in the settings of notifications
+            if (LocaleController.isRTL ? x <= dp(76) : x >= view.getMeasuredWidth() - dp(76)) {
+                getFeed().setCounterEnabled(!getFeed().isCounterEnabled());
+                listView.adapter.update(true);
             } else {
-                final String[] names = new String[copies.size()];
-                for (int i = 0; i < names.length; i++) {
-                    names[i] = LocaleController.formatDateTime(copies.get(i).date, true);
+                chooseCountedThemes();
+            }
+        } else if (item.id == ID_RESTORE) {
+            restorer.start();
+        }
+    }
+
+    /** The sheet of the settings of the media autoload: a tick for each theme whose unread posts are counted. */
+    private void chooseCountedThemes() {
+        final Context context = getParentActivity();
+        if (context == null) {
+            return;
+        }
+        final ArrayList<MessagesController.DialogFilter> themes = getFeed().getFolders();
+        if (themes.isEmpty()) {
+            return;
+        }
+        final BottomSheet.Builder builder = new BottomSheet.Builder(context);
+        builder.setApplyTopPadding(false);
+        builder.setApplyBottomPadding(false);
+        final LinearLayout layout = new LinearLayout(context);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        builder.setCustomView(layout);
+
+        final HeaderCell headerCell = new HeaderCell(context, Theme.key_dialogTextBlue2, 21, 15, false);
+        headerCell.setText(getString(R.string.FeedCounter));
+        layout.addView(headerCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        final LinearLayout listLayout = new LinearLayout(context);
+        listLayout.setOrientation(LinearLayout.VERTICAL);
+        final TextCheckBoxCell[] cells = new TextCheckBoxCell[themes.size()];
+        for (int i = 0; i < cells.length; i++) {
+            final TextCheckBoxCell cell = cells[i] = new TextCheckBoxCell(context, true, false);
+            cell.setTextAndCheck(themes.get(i).name, getFeed().isFolderCounted(themes.get(i).id), i < cells.length - 1);
+            cell.setBackgroundDrawable(Theme.getSelectorDrawable(false));
+            cell.setOnClickListener(v -> cell.setChecked(!cell.isChecked()));
+            listLayout.addView(cell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 50));
+        }
+        final ScrollView scrollView = new ScrollView(context); // there may be more of them than fit
+        scrollView.addView(listLayout);
+        layout.addView(scrollView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 0, 1f));
+
+        final View divider = new View(context);
+        ThemeBind.backgroundColor(divider, Theme.key_divider);
+        layout.addView(divider, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
+
+        final FrameLayout buttonsLayout = new FrameLayout(context);
+        buttonsLayout.setPadding(dp(8), dp(8), dp(8), dp(8));
+        layout.addView(buttonsLayout, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 52));
+        addSheetButton(buttonsLayout, R.string.Cancel, Gravity.LEFT, v -> builder.getDismissRunnable().run());
+        addSheetButton(buttonsLayout, R.string.Save, Gravity.RIGHT, v -> {
+            final HashSet<Integer> counted = new HashSet<>();
+            for (int i = 0; i < cells.length; i++) {
+                if (cells[i].isChecked()) {
+                    counted.add(themes.get(i).id);
                 }
-                showDialog(AlertsCreator.createSingleChoiceDialog(getParentActivity(), names, getString(R.string.FeedBackupLoad), -1, (dialog, which) -> loadCopy(copies.get(which))));
             }
-        }));
-    }
-
-    private void loadCopy(FeedBackupStorage.Copy copy) {
-        getFeed().getBackup().load(copy, withProgress(content -> {
-            if (content == null) {
-                showResult(false, getString(R.string.FeedBackupLoadFailed));
-                return;
-            }
-            final boolean empty = getFeed().getOwnFolders().isEmpty();
-            final AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity(), getResourceProvider());
-            builder.setTitle(getString(R.string.FeedBackupLoad));
-            builder.setMessage(formatString(empty ? R.string.FeedBackupFound : R.string.FeedBackupFoundChoose, LocaleController.formatDateTime(content.date, true), content.themesCount));
-            builder.setPositiveButton(getString(empty ? R.string.FeedBackupLoadButton : R.string.FeedBackupReplace), (dialog, which) -> restore(content, true));
-            if (empty) {
-                builder.setNegativeButton(getString(R.string.Cancel), null);
-            } else {
-                builder.setNegativeButton(getString(R.string.FeedBackupAdd), (dialog, which) -> restore(content, false));
-                builder.setNeutralButton(getString(R.string.Cancel), null);
-            }
-            showDialog(builder.create());
-        }));
-    }
-
-    private void restore(FeedBackup.Content content, boolean replace) {
-        getFeed().getBackup().restore(content, replace, withProgress(skipped -> {
-            if (skipped < 0) {
-                showResult(false, getString(R.string.FeedBackupLoadFailed));
-            } else {
-                showResult(true, skipped > 0 ? formatString(R.string.FeedBackupLoadedWithout, skipped) : getString(R.string.FeedBackupLoaded));
-            }
+            getFeed().setCountedFolders(counted);
+            builder.getDismissRunnable().run();
             listView.adapter.update(true);
-        }));
+        });
+        final BottomSheet sheet = builder.create();
+        sheet.setCanDismissWithSwipe(cells.length * dp(50) < AndroidUtilities.displaySize.y - dp(200)); // otherwise the list is scrolled
+        showDialog(sheet);
+    }
+
+    private static void addSheetButton(FrameLayout layout, int text, int gravity, View.OnClickListener onClick) {
+        final TextView button = new TextView(layout.getContext());
+        button.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+        ThemeBind.textColor(button, Theme.key_dialogTextBlue2);
+        button.setGravity(Gravity.CENTER);
+        button.setTypeface(AndroidUtilities.bold());
+        button.setText(getString(text).toUpperCase());
+        button.setPadding(dp(10), 0, dp(10), 0);
+        button.setOnClickListener(onClick);
+        layout.addView(button, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, 36, Gravity.TOP | gravity));
     }
 
     private void openOptions(ThemeCell cell) {
@@ -293,7 +335,7 @@ public class FeedSettingsActivity extends UniversalFragment {
 
     static void openThemeSettings(BaseFragment fragment, MessagesController.DialogFilter theme) {
         if (theme.id == FeedRecommendations.FOLDER_ID) {
-            fragment.presentFragment(FeedFiltersActivity.ofFolder(theme.id)); // there is nothing else to set in it
+            fragment.presentFragment(new FeedRecommendationsSettingsActivity());
         } else {
             fragment.presentFragment(FilterCreateActivity.ofFeed(theme, null));
         }

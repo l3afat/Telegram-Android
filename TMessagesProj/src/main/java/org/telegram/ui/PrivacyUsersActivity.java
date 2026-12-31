@@ -79,6 +79,8 @@ public class PrivacyUsersActivity extends BaseFragment implements NotificationCe
     public static final int TYPE_PRIVACY = 0;
     public static final int TYPE_BLOCKED = 1;
     public static final int TYPE_FILTER = 2;
+    /** The channels that are left out of the recommendations of the feed: looks as the blocked users, without a way to add. */
+    public static final int TYPE_FEED_HIDDEN = 3;
 
     public interface PrivacyActivityDelegate {
         void didUpdateUserList(ArrayList<Long> ids, boolean added);
@@ -134,6 +136,8 @@ public class PrivacyUsersActivity extends BaseFragment implements NotificationCe
         simpleActionBar.setBackButtonImage(R.drawable.ic_ab_back);
         if (currentType == TYPE_BLOCKED) {
             simpleActionBar.setTitle(LocaleController.getString(R.string.BlockedUsers));
+        } else if (currentType == TYPE_FEED_HIDDEN) {
+            simpleActionBar.setTitle(LocaleController.getString(R.string.FeedHiddenChannels));
         } else if (currentType == TYPE_FILTER) {
             if (isAlwaysShare) {
                 simpleActionBar.setTitle(LocaleController.getString(R.string.FilterAlwaysShow));
@@ -305,7 +309,7 @@ public class PrivacyUsersActivity extends BaseFragment implements NotificationCe
         ItemOptions.makeOptions(this, view)
             .setScrimViewBackground(new ColorDrawable(Theme.getColor(Theme.key_windowBackgroundWhite)))
             .addIf(currentType == TYPE_BLOCKED, 0, LocaleController.getString(R.string.Unblock), () -> getMessagesController().unblockPeer(uid))
-            .addIf(currentType != TYPE_BLOCKED, currentType == TYPE_PRIVACY ? R.drawable.msg_user_remove : 0, LocaleController.getString(R.string.Remove), true, () -> {
+            .addIf(currentType != TYPE_BLOCKED, currentType == TYPE_PRIVACY ? R.drawable.msg_user_remove : 0, LocaleController.getString(currentType == TYPE_FEED_HIDDEN ? R.string.FeedHiddenChannelReturn : R.string.Remove), currentType != TYPE_FEED_HIDDEN, () -> {
                 uidArray.remove(uid);
                 updateRows();
                 if (delegate != null) {
@@ -326,7 +330,9 @@ public class PrivacyUsersActivity extends BaseFragment implements NotificationCe
         blockUserDetailRow = -1;
         deleteAllRow = -1;
         if (!blockedUsersActivity || getMessagesController().totalBlockedCount >= 0) {
-            blockUserRow = rowCount++;
+            if (currentType != TYPE_FEED_HIDDEN) {
+                blockUserRow = rowCount++;
+            }
             if (currentType == TYPE_BLOCKED) {
                 blockUserDetailRow = rowCount++;
             }
@@ -338,14 +344,14 @@ public class PrivacyUsersActivity extends BaseFragment implements NotificationCe
                 count = uidArray.size();
             }
             if (count != 0) {
-                if (currentType == TYPE_BLOCKED) {
+                if (currentType == TYPE_BLOCKED || currentType == TYPE_FEED_HIDDEN) {
                     usersHeaderRow = rowCount++;
                 }
                 usersStartRow = rowCount;
                 rowCount += count;
                 usersEndRow = rowCount;
                 usersDetailRow = rowCount++;
-                if (currentType != TYPE_BLOCKED) {
+                if (currentType != TYPE_BLOCKED && currentType != TYPE_FEED_HIDDEN) {
                     deleteAllRow = rowCount++;
                 }
             } else {
@@ -522,6 +528,8 @@ public class PrivacyUsersActivity extends BaseFragment implements NotificationCe
                     if (position == usersHeaderRow) {
                         if (currentType == TYPE_BLOCKED) {
                             headerCell.setText(LocaleController.formatPluralString("BlockedUsersCount", getMessagesController().totalBlockedCount));
+                        } else if (currentType == TYPE_FEED_HIDDEN) {
+                            headerCell.setText(LocaleController.formatPluralString("Channels", uidArray.size()));
                         } else {
                             headerCell.setText(LocaleController.getString(R.string.PrivacyExceptions));
                         }

@@ -19,12 +19,14 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.Map;
 
 /**
  * The "Рекомендации" folder of the feed: posts of public channels that Telegram names as similar to the channels of the
  * other folders. The user is not subscribed to them, so nothing here touches the chat list, and all of it (what was seen,
- * what is hidden) lives only on this device. Everything is requested only when the folder is being opened.
+ * what is hidden) lives only on this device. The folder is like a channel: a post is chosen once and stays in it, the new
+ * ones are added after it.
  */
 public class FeedRecommendations extends BaseController {
 
@@ -33,39 +35,61 @@ public class FeedRecommendations extends BaseController {
 
     private static final String KEY_STATE = "recommendations";
 
+    private static final String KEY_SETTINGS = "recommendations_settings";
+
     private static final int DAY = 24 * 60 * 60;
     private static final int CHANNELS_PERIOD = 7 * DAY;
     private static final int POSTS_PERIOD = 30 * 60;
-    /** The posts of these last days are shown. */
-    private static final int POSTS_AGE = 3 * DAY;
-    private static final int SEEN_PERIOD = POSTS_AGE + DAY;
+    /** Chosen posts stay in the folder for so long. */
+    private static final int HISTORY_AGE = 30 * DAY;
+    private static final int MAX_HISTORY = 3000;
     /** Views of newer posts are still growing, they say nothing about what is usual for the channel. */
     private static final int FRESH_AGE = DAY / 2;
+    /** A channel without recent posts is asked again after this time. */
+    private static final int SILENT_PERIOD = DAY;
 
-    private static final int MAX_CHANNELS = 30;
-    private static final int MAX_STORED_CHANNELS = 200;
-    private static final int MAX_POSTS = 3;
-    private static final int MAX_STORED_POSTS = 10;
+    private static final int MAX_CHANNELS = 60;
+    private static final int MAX_STORED_CHANNELS = 300;
+    private static final int MAX_SIMILAR_CHANNELS = 30;
+    /** Together with the ones that take the places of silent channels. */
+    private static final int MAX_ASKED_CHANNELS = 150;
     private static final int HISTORY_LIMIT = 50;
+    private static final int LONG_HISTORY_LIMIT = 100;
     private static final int MIN_USUAL_POSTS = 5;
+
+    public static final int[] PERIODS = {1, 3, 7};
+    public static final int MIN_POSTS = 3;
+    public static final int MAX_POSTS = 15;
 
     private static final int MAX_REQUESTS = 6;
     private static final int TIMEOUT = 10_000;
     private static final int RETRY_DELAY = 30_000;
     private static final int FIRST_CHECK_DELAY = 2_000;
     private static final int CHECK_PERIOD = 20_000;
+    private static final int SAVE_DELAY = 500;
+
+    private static final int KEEP_UNREAD = 0;
+    /** The channels were chosen anew: the unread posts of those that are gone leave the folder. */
+    private static final int DROP_OF_REMOVED_CHANNELS = 1;
+    /** The user has changed what is chosen: all the unread posts are chosen anew. */
+    private static final int DROP_UNREAD = 2;
 
     /** A post, or an album. */
     private static class Post {
         final long dialogId;
-        final float score;
+        /** When it was chosen. */
+        final int time;
         /** Ascending ids. */
         final ArrayList<TLRPC.Message> messages;
+        final String key;
+        /** Whether the filters hide it, null while it is not known. */
+        Boolean filtered;
 
-        Post(long dialogId, float score, ArrayList<TLRPC.Message> messages) {
+        Post(long dialogId, int time, ArrayList<TLRPC.Message> messages) {
             this.dialogId = dialogId;
-            this.score = score;
+            this.time = time;
             this.messages = messages;
+            key = dialogId + "_" + first().id;
         }
 
         TLRPC.Message first() {
@@ -76,17 +100,8 @@ public class FeedRecommendations extends BaseController {
             return messages.get(messages.size() - 1).id;
         }
 
-        String key() {
-            return dialogId + "_" + first().id;
-        }
-
-        boolean contains(int messageId) {
-            for (int i = 0; i < messages.size(); i++) {
-                if (messages.get(i).id == messageId) {
-                    return true;
-                }
-            }
-            return false;
+        int date() {
+            return first().date;
         }
     }
 
@@ -94,24 +109,52 @@ public class FeedRecommendations extends BaseController {
 
     /** Similar channels, the best first. */
     private final ArrayList<Long> channels = new ArrayList<>();
-    private int channelsTime;
+    /** What Telegram has answered about a channel of the user. */
+    private static class Similar {
+        final int time;
+        final ArrayList<Long> channels;
+
+        Similar(int time, ArrayList<Long> channels) {
+            this.time = time;
+            this.channels = channels;
+        }
+    }
+    private final HashMap<Long, Similar> similar = new HashMap<>();
+    /** The channels of the user that {@link #channels} were chosen by. */
+    private String rankedSources = "";
+    private String askedSources;
+    private int askedTime;
+    /** Channels without posts in the chosen period: others are in their places. The value is the time of the check. */
+    private final HashMap<Long, Integer> silent = new HashMap<>();
     private int postsTime;
-    private final HashSet<Long> hidden = new HashSet<>();
+    private int drop = KEEP_UNREAD;
+    /** In the order in which they were hidden. */
+    private final LinkedHashSet<Long> hidden = new LinkedHashSet<>();
     /** {@link Post#key} to the date of the post. */
     private final HashMap<String, Integer> seen = new HashMap<>();
 
-    /** What was loaded: the posts of the channels that got more views than usual. */
-    private ArrayList<Post> loadedPosts = new ArrayList<>();
-    /** The posts pinned in the folder stay in it, whatever their age. */
-    private ArrayList<Post> pinnedPosts = new ArrayList<>();
-    /** What the folder shows, the oldest first. It does not change while the folder is open. Null while it is not known. */
+    // what the user has set
+    private int period = 3;
+    private boolean onlyPopular = true;
+    private int postsPerChannel = MIN_POSTS;
+    /** The folders whose channels are not used. */
+    private final HashSet<Integer> unusedFolders = new HashSet<>();
+
+    /** The posts that can be added, by their channels, the best first. */
+    private HashMap<Long, ArrayList<Post>> candidates = new HashMap<>();
+    /** What the folder shows: the seen posts, and after them the others by their dates. Null while it is not known. */
     @Nullable
     private ArrayList<Post> shown;
+    /** The same by the ids of their messages. */
+    private final HashMap<String, Post> shownById = new HashMap<>();
+    private final HashMap<Long, Integer> readBoundaries = new HashMap<>();
     private int generation;
 
     private boolean fileLoaded;
     /** Newer posts have come for the open folder, they are shown the next time it is opened. */
     private boolean updated;
+    /** The {@link #candidates} have come after the last choice. */
+    private boolean refreshed;
     /** The screens where the folder is open. */
     private final HashSet<Object> viewers = new HashSet<>();
     /** -1: to be counted. */
@@ -121,6 +164,8 @@ public class FeedRecommendations extends BaseController {
     private boolean failed;
     private int failures;
     private long lastAttempt;
+    /** Telegram has asked to wait: until then nothing is requested. */
+    private long blockedUntil;
 
     FeedRecommendations(FeedController controller, int num) {
         super(num);
@@ -131,18 +176,16 @@ public class FeedRecommendations extends BaseController {
 
     void load() {
         try {
+            final String settings = controller.getPreferences().getString(KEY_SETTINGS, null);
+            if (settings != null) {
+                parseSettings(new JSONObject(settings));
+            }
             final String json = controller.getPreferences().getString(KEY_STATE, null);
             if (json == null) {
                 return;
             }
             final JSONObject object = new JSONObject(json);
-            channelsTime = object.optInt("channelsTime");
-            postsTime = object.optInt("postsTime");
-            JSONArray array = object.getJSONArray("channels");
-            for (int i = 0; i < array.length(); i++) {
-                channels.add(array.getLong(i));
-            }
-            array = object.getJSONArray("hidden");
+            JSONArray array = object.getJSONArray("hidden");
             for (int i = 0; i < array.length(); i++) {
                 hidden.add(array.getLong(i));
             }
@@ -151,16 +194,51 @@ public class FeedRecommendations extends BaseController {
                 final String key = it.next();
                 seen.put(key, seenObject.getInt(key));
             }
+            if (!object.has("similar")) {
+                return; // of an older version, all of it is requested anew
+            }
+            postsTime = object.optInt("postsTime");
+            drop = object.optInt("drop");
+            rankedSources = object.optString("ranked");
+            array = object.getJSONArray("channels");
+            for (int i = 0; i < array.length(); i++) {
+                channels.add(array.getLong(i));
+            }
+            final JSONObject silentObject = object.getJSONObject("silent");
+            for (Iterator<String> it = silentObject.keys(); it.hasNext(); ) {
+                final String key = it.next();
+                silent.put(Long.parseLong(key), silentObject.getInt(key));
+            }
+            array = object.getJSONArray("similar");
+            for (int i = 0; i < array.length(); i++) {
+                // the channel, the time, the similar ones
+                final JSONArray item = array.getJSONArray(i);
+                final ArrayList<Long> ids = new ArrayList<>();
+                for (int a = 2; a < item.length(); a++) {
+                    ids.add(item.getLong(a));
+                }
+                similar.put(item.getLong(0), new Similar(item.getInt(1), ids));
+            }
         } catch (Exception e) {
             FileLog.e(e);
         }
     }
 
+    private final Runnable saveRunnable = this::save;
+
+    /** While the user reads, not after every post. */
+    private void saveLater() {
+        AndroidUtilities.cancelRunOnUIThread(saveRunnable);
+        AndroidUtilities.runOnUIThread(saveRunnable, SAVE_DELAY);
+    }
+
     private void save() {
+        AndroidUtilities.cancelRunOnUIThread(saveRunnable);
         try {
             final JSONObject object = new JSONObject();
-            object.put("channelsTime", channelsTime);
             object.put("postsTime", postsTime);
+            object.put("drop", drop);
+            object.put("ranked", rankedSources);
             object.put("channels", new JSONArray(channels));
             object.put("hidden", new JSONArray(hidden));
             final JSONObject seenObject = new JSONObject();
@@ -168,6 +246,22 @@ public class FeedRecommendations extends BaseController {
                 seenObject.put(entry.getKey(), entry.getValue());
             }
             object.put("seen", seenObject);
+            final JSONObject silentObject = new JSONObject();
+            for (Map.Entry<Long, Integer> entry : silent.entrySet()) {
+                silentObject.put(Long.toString(entry.getKey()), entry.getValue());
+            }
+            object.put("silent", silentObject);
+            final JSONArray similarArray = new JSONArray();
+            for (Map.Entry<Long, Similar> entry : similar.entrySet()) {
+                final JSONArray item = new JSONArray();
+                item.put(entry.getKey().longValue());
+                item.put(entry.getValue().time);
+                for (long dialogId : entry.getValue().channels) {
+                    item.put(dialogId);
+                }
+                similarArray.put(item);
+            }
+            object.put("similar", similarArray);
             controller.getPreferences().edit().putString(KEY_STATE, object.toString()).apply();
         } catch (Exception e) {
             FileLog.e(e);
@@ -175,24 +269,25 @@ public class FeedRecommendations extends BaseController {
     }
 
     private File getFile() {
+        return new File(ApplicationLoader.getFilesDirFixed(), "feed_recommendations_history_" + currentAccount);
+    }
+
+    /** Of the versions that did not keep the history. */
+    private File getOldFile() {
         return new File(ApplicationLoader.getFilesDirFixed(), "feed_recommendations_" + currentAccount);
     }
 
     /** The posts are in a file of their own: Telegram's storage of messages does not know about pieces of channels it does not follow. */
     private void saveFile() {
-        final ArrayList<Post> posts = new ArrayList<>(loadedPosts);
-        final int pinnedFrom = posts.size();
-        posts.addAll(pinnedPosts);
+        final ArrayList<Post> posts = new ArrayList<>(shown);
         getMessagesStorage().getStorageQueue().postRunnable(() -> {
             final SerializedData data = new SerializedData();
             try {
-                data.writeInt32(TLRPC.LAYER);
-                data.writeInt32(pinnedFrom);
                 data.writeInt32(posts.size());
                 for (int i = 0; i < posts.size(); i++) {
                     final Post post = posts.get(i);
                     data.writeInt64(post.dialogId);
-                    data.writeFloat(post.score);
+                    data.writeInt32(post.time);
                     data.writeInt32(post.messages.size());
                     for (int a = 0; a < post.messages.size(); a++) {
                         final SerializedData messageData = new SerializedData();
@@ -227,38 +322,33 @@ public class FeedRecommendations extends BaseController {
         final int loadSession = session;
         getMessagesStorage().getStorageQueue().postRunnable(() -> {
             final ArrayList<Post> loaded = new ArrayList<>();
-            final ArrayList<Post> pinned = new ArrayList<>();
-            boolean read = false;
+            getOldFile().delete();
             final File file = getFile();
             if (file.exists()) {
                 SerializedData data = null;
                 try {
                     data = new SerializedData(file);
-                    if (data.readInt32(true) == TLRPC.LAYER) { // after an update of the app the posts are loaded anew
-                        final int pinnedFrom = data.readInt32(true);
-                        final int count = data.readInt32(true);
-                        for (int i = 0; i < count; i++) {
-                            final long dialogId = data.readInt64(true);
-                            final float score = data.readFloat(true);
-                            final int size = data.readInt32(true);
-                            final ArrayList<TLRPC.Message> messages = new ArrayList<>();
-                            for (int a = 0; a < size; a++) {
-                                final SerializedData messageData = new SerializedData(data.readByteArray(true));
-                                final TLRPC.Message message = TLRPC.Message.TLdeserialize(messageData, messageData.readInt32(true), true);
-                                messageData.cleanup();
+                    final int count = data.readInt32(true);
+                    for (int i = 0; i < count; i++) {
+                        final long dialogId = data.readInt64(true);
+                        final int time = data.readInt32(true);
+                        final int size = data.readInt32(true);
+                        final ArrayList<TLRPC.Message> messages = new ArrayList<>();
+                        for (int a = 0; a < size; a++) {
+                            final SerializedData messageData = new SerializedData(data.readByteArray(true));
+                            final TLRPC.Message message = TLRPC.Message.TLdeserialize(messageData, messageData.readInt32(true), false);
+                            messageData.cleanup();
+                            if (message != null) {
                                 message.dialog_id = dialogId;
                                 messages.add(message);
                             }
-                            if (!messages.isEmpty()) {
-                                (i < pinnedFrom ? loaded : pinned).add(new Post(dialogId, score, messages));
-                            }
                         }
-                        read = true;
+                        if (!messages.isEmpty()) {
+                            loaded.add(new Post(dialogId, time, messages));
+                        }
                     }
                 } catch (Exception e) {
-                    FileLog.e(e);
-                    loaded.clear();
-                    pinned.clear();
+                    FileLog.e(e); // with what was read
                 } finally {
                     if (data != null) {
                         data.cleanup();
@@ -269,12 +359,12 @@ public class FeedRecommendations extends BaseController {
             final ArrayList<TLRPC.Chat> chats = new ArrayList<>();
             try {
                 final ArrayList<Long> usersToLoad = new ArrayList<>();
+                for (int i = 0; i < loaded.size(); i++) {
+                    chatIds.add(-loaded.get(i).dialogId);
+                }
                 final ArrayList<Long> chatsToLoad = new ArrayList<>(chatIds);
-                for (int i = 0; i < loaded.size() + pinned.size(); i++) {
-                    final Post post = i < loaded.size() ? loaded.get(i) : pinned.get(i - loaded.size());
-                    if (!chatsToLoad.contains(-post.dialogId)) {
-                        chatsToLoad.add(-post.dialogId);
-                    }
+                for (int i = 0; i < loaded.size(); i++) {
+                    final Post post = loaded.get(i);
                     for (int a = 0; a < post.messages.size(); a++) {
                         MessagesStorage.addUsersAndChatsFromMessage(post.messages.get(a), usersToLoad, chatsToLoad, null);
                     }
@@ -288,7 +378,6 @@ public class FeedRecommendations extends BaseController {
             } catch (Exception e) {
                 FileLog.e(e);
             }
-            final boolean fileRead = read;
             AndroidUtilities.runOnUIThread(() -> {
                 if (loadSession != session) {
                     return;
@@ -296,20 +385,15 @@ public class FeedRecommendations extends BaseController {
                 getMessagesController().putUsers(users, true);
                 getMessagesController().putChats(chats, true);
                 fileLoaded = true;
-                loadedPosts = loaded;
-                pinnedPosts = pinned;
-                if (!fileRead) {
+                if (loaded.isEmpty() || getActiveChannels().isEmpty()) {
                     postsTime = 0;
-                }
-                if (getActiveChannels().isEmpty()) {
-                    channelsTime = 0; // none yet, or the chats are not on the device anymore
                 }
                 loading = false;
                 final boolean stale = isStale();
-                select();
-                if (stale && shown.isEmpty()) {
-                    shown = null; // nothing from the last time, it is being loaded
-                }
+                if (!loaded.isEmpty() || !stale) {
+                    setShown(loaded);
+                    select();
+                } // otherwise there is nothing from the last time, it is being loaded
                 if (stale) {
                     startRefresh();
                 }
@@ -324,23 +408,172 @@ public class FeedRecommendations extends BaseController {
     /** Logout. */
     void clear() {
         stopRequests();
+        AndroidUtilities.cancelRunOnUIThread(saveRunnable);
         channels.clear();
-        channelsTime = 0;
+        similar.clear();
+        silent.clear();
+        rankedSources = "";
+        askedSources = null;
         postsTime = 0;
+        drop = KEEP_UNREAD;
         hidden.clear();
         seen.clear();
-        loadedPosts = new ArrayList<>();
-        pinnedPosts = new ArrayList<>();
+        period = 3;
+        onlyPopular = true;
+        postsPerChannel = MIN_POSTS;
+        unusedFolders.clear();
+        candidates = new HashMap<>();
         shown = null;
+        shownById.clear();
+        readBoundaries.clear();
         updated = false;
+        refreshed = false;
         unreadCount = -1;
         fileLoaded = false;
         loading = false;
         failed = false;
         failures = 0;
         lastAttempt = 0;
+        blockedUntil = 0;
         generation++;
-        getMessagesStorage().getStorageQueue().postRunnable(() -> getFile().delete());
+        getMessagesStorage().getStorageQueue().postRunnable(() -> {
+            getFile().delete();
+            getOldFile().delete();
+        });
+    }
+
+    // settings
+
+    private void parseSettings(JSONObject object) throws Exception {
+        period = object.getInt("period");
+        onlyPopular = object.getBoolean("popular");
+        postsPerChannel = Math.max(MIN_POSTS, Math.min(MAX_POSTS, object.getInt("posts")));
+        final JSONArray array = object.getJSONArray("unused");
+        unusedFolders.clear();
+        for (int i = 0; i < array.length(); i++) {
+            unusedFolders.add(array.getInt(i));
+        }
+    }
+
+    JSONObject exportSettings() throws Exception {
+        final JSONObject object = new JSONObject();
+        object.put("period", period);
+        object.put("popular", onlyPopular);
+        object.put("posts", postsPerChannel);
+        final ArrayList<Integer> unused = new ArrayList<>(unusedFolders);
+        Collections.sort(unused);
+        object.put("unused", new JSONArray(unused));
+        return object;
+    }
+
+    /** From a copy of the themes. */
+    void importSettings(JSONObject object) throws Exception {
+        parseSettings(object);
+        onSettingsChanged();
+    }
+
+    private void saveSettings() {
+        try {
+            controller.getPreferences().edit().putString(KEY_SETTINGS, exportSettings().toString()).apply();
+        } catch (Exception e) {
+            FileLog.e(e);
+        }
+    }
+
+    private void onSettingsChanged() {
+        saveSettings();
+        silent.clear(); // the period may be another one
+        candidates = new HashMap<>();
+        drop = DROP_UNREAD;
+        updated = false;
+        refreshed = false;
+        refreshNow();
+    }
+
+    /** Without waiting for the time of the next refresh. What is being requested now is of no use anymore. */
+    private void refreshNow() {
+        if (loading && fileLoaded) {
+            stopRequests();
+            loading = false;
+        }
+        postsTime = 0;
+        lastAttempt = 0;
+        failures = 0;
+        save();
+        startChecking();
+    }
+
+    /** The posts of these last days are chosen. */
+    public int getPeriod() {
+        return period;
+    }
+
+    public void setPeriod(int days) {
+        if (period != days) {
+            period = days;
+            onSettingsChanged();
+        }
+    }
+
+    /** Only the posts that got more views than usual for their channel. */
+    public boolean isOnlyPopular() {
+        return onlyPopular;
+    }
+
+    public void setOnlyPopular(boolean only) {
+        if (onlyPopular != only) {
+            onlyPopular = only;
+            onSettingsChanged();
+        }
+    }
+
+    /** For the {@link #getPeriod}. */
+    public int getPostsPerChannel() {
+        return postsPerChannel;
+    }
+
+    public void setPostsPerChannel(int count) {
+        if (postsPerChannel != count) {
+            postsPerChannel = count;
+            onSettingsChanged();
+        }
+    }
+
+    /** The channels are looked for by the ones of this folder. */
+    public boolean isFolderUsed(int folderId) {
+        return !unusedFolders.contains(folderId);
+    }
+
+    /** @return false if it is the last one: it stays */
+    public boolean setFolderUsed(int folderId, boolean used) {
+        if (used) {
+            unusedFolders.remove(folderId);
+        } else {
+            boolean last = true;
+            for (MessagesController.DialogFilter folder : controller.getOwnFolders()) {
+                last &= folder.id == folderId || !isFolderUsed(folder.id);
+            }
+            if (last) {
+                return false;
+            }
+            unusedFolders.add(folderId);
+        }
+        saveSettings();
+        lastAttempt = 0;
+        startChecking();
+        return true;
+    }
+
+    void onFolderRemoved(int folderId) {
+        unusedFolders.remove(folderId);
+        boolean used = false;
+        for (MessagesController.DialogFilter folder : controller.getOwnFolders()) {
+            used |= isFolderUsed(folder.id);
+        }
+        if (!used) {
+            unusedFolders.clear();
+        }
+        saveSettings();
     }
 
     // state
@@ -378,8 +611,8 @@ public class FeedRecommendations extends BaseController {
             return;
         }
         final boolean refresh = !loading && isStale();
-        if (shown != null && viewers.size() == 1 && (updated || refresh)) {
-            select(); // without the posts that were seen the last time
+        if (shown != null && viewers.size() == 1 && updated) {
+            select();
         }
         if (refresh) {
             startRefresh();
@@ -456,7 +689,7 @@ public class FeedRecommendations extends BaseController {
             if (failed) {
                 return;
             }
-            if (!viewers.isEmpty()) {
+            if (!viewers.isEmpty() && drop != DROP_UNREAD) { // the user waits for what they have set
                 updated = true;
                 return;
             }
@@ -472,8 +705,10 @@ public class FeedRecommendations extends BaseController {
         if (lastAttempt != 0 && Math.abs(System.currentTimeMillis() - lastAttempt) < retryDelay) {
             return false;
         }
-        final int now = getConnectionsManager().getCurrentTime();
-        return Math.abs(now - postsTime) >= POSTS_PERIOD || channels.isEmpty() && Math.abs(now - channelsTime) >= POSTS_PERIOD && hasSourceChannels();
+        if (System.currentTimeMillis() < blockedUntil) {
+            return false;
+        }
+        return Math.abs(getConnectionsManager().getCurrentTime() - postsTime) >= POSTS_PERIOD || !rankedSources.equals(getSourcesKey()) || needSimilar();
     }
 
     private boolean canRecommend(long dialogId) {
@@ -481,11 +716,16 @@ public class FeedRecommendations extends BaseController {
         return ChatObject.isChannelAndNotMegaGroup(chat) && ChatObject.isNotInChat(chat) && !ChatObject.isKickedFromChat(chat) && !hidden.contains(dialogId);
     }
 
+    private boolean isSilent(long dialogId) {
+        final Integer time = silent.get(dialogId);
+        return time != null && Math.abs(getConnectionsManager().getCurrentTime() - time) < SILENT_PERIOD;
+    }
+
     /** The channels in use, the best first. */
     private ArrayList<Long> getActiveChannels() {
         final ArrayList<Long> result = new ArrayList<>();
         for (int i = 0; i < channels.size() && result.size() < MAX_CHANNELS; i++) {
-            if (canRecommend(channels.get(i))) {
+            if (canRecommend(channels.get(i)) && !isSilent(channels.get(i))) {
                 result.add(channels.get(i));
             }
         }
@@ -496,20 +736,50 @@ public class FeedRecommendations extends BaseController {
         return getActiveChannels().size();
     }
 
-    /** The channels of the user's own folders. */
-    private ArrayList<Long> getSourceChannels() {
-        final ArrayList<Long> result = new ArrayList<>();
-        for (MessagesController.DialogFilter folder : controller.getFolders()) {
-            if (folder.id == FOLDER_ID) {
-                continue;
-            }
-            for (long dialogId : controller.getChannels(folder.id)) {
-                if (!result.contains(dialogId)) {
-                    result.add(dialogId);
-                }
+    /** All the channels of the folders in use, also those that are not loaded yet. */
+    private LinkedHashSet<Long> getAllSourceChannels() {
+        final LinkedHashSet<Long> result = new LinkedHashSet<>();
+        for (MessagesController.DialogFilter folder : controller.getOwnFolders()) {
+            if (isFolderUsed(folder.id)) {
+                result.addAll(folder.alwaysShow);
             }
         }
         return result;
+    }
+
+    private String getSourcesKey() {
+        final ArrayList<Long> ids = new ArrayList<>(getAllSourceChannels());
+        Collections.sort(ids);
+        return Utilities.MD5(TextUtils.join(",", ids));
+    }
+
+    /** The ones that can be asked about. */
+    private ArrayList<Long> getSourceChannels() {
+        final ArrayList<Long> result = new ArrayList<>();
+        for (long dialogId : getAllSourceChannels()) {
+            if (controller.canAdd(dialogId)) {
+                result.add(dialogId);
+            }
+        }
+        return result;
+    }
+
+    /** Channels of the user that Telegram was not asked about yet, or a long time ago. */
+    private ArrayList<Long> getSourcesToAsk() {
+        final int now = getConnectionsManager().getCurrentTime();
+        final ArrayList<Long> result = new ArrayList<>();
+        for (long dialogId : getSourceChannels()) {
+            final Similar found = similar.get(dialogId);
+            if (found == null || Math.abs(now - found.time) >= CHANNELS_PERIOD) {
+                result.add(dialogId);
+            }
+        }
+        return result;
+    }
+
+    /** Those that did not answer are asked again together with the next refresh of the posts. */
+    private boolean needSimilar() {
+        return (!getSourcesKey().equals(askedSources) || Math.abs(getConnectionsManager().getCurrentTime() - askedTime) >= POSTS_PERIOD) && !getSourcesToAsk().isEmpty();
     }
 
     // requests
@@ -539,6 +809,12 @@ public class FeedRecommendations extends BaseController {
         AndroidUtilities.runOnUIThread(timeoutRunnable, TIMEOUT);
     }
 
+    private void ask(Runnable request) {
+        if (System.currentTimeMillis() >= blockedUntil) {
+            queue.add(request);
+        }
+    }
+
     private void runQueue() {
         while (running < MAX_REQUESTS && !queue.isEmpty()) {
             running++;
@@ -561,9 +837,13 @@ public class FeedRecommendations extends BaseController {
             requestIds.remove((Integer) requestId[0]);
             running--;
             restartTimeout();
+            if (error != null && error.text != null && error.text.startsWith("FLOOD_WAIT_")) {
+                queue.clear();
+                blockedUntil = System.currentTimeMillis() + Math.max(1, Utilities.parseInt(error.text)) * 1000L;
+            }
             onResponse.run(error == null ? response : null);
             runQueue();
-        }));
+        }), ConnectionsManager.RequestFlagDoNotWaitFloodWait);
         requestIds.add(requestId[0]);
     }
 
@@ -594,21 +874,20 @@ public class FeedRecommendations extends BaseController {
         }
         failed = false;
         lastAttempt = System.currentTimeMillis();
-        final int now = getConnectionsManager().getCurrentTime();
-        if (channels.isEmpty() || Math.abs(now - channelsTime) >= CHANNELS_PERIOD) {
-            requestChannels();
+        if (needSimilar()) {
+            requestSimilar();
         } else {
+            rank();
             requestPosts();
         }
     }
 
-    /** Asks for channels similar to every one of the user's; those that are similar to several of them come first. */
-    private void requestChannels() {
-        final ArrayList<Long> sources = getSourceChannels();
-        final HashMap<Long, Float> scores = new HashMap<>();
+    private void requestSimilar() {
+        askedSources = getSourcesKey();
+        askedTime = getConnectionsManager().getCurrentTime();
         final int[] answers = new int[1];
-        for (long source : sources) {
-            queue.add(() -> {
+        for (long source : getSourcesToAsk()) {
+            ask(() -> {
                 final TLRPC.TL_channels_getChannelRecommendations req = new TLRPC.TL_channels_getChannelRecommendations();
                 req.flags |= 1;
                 req.channel = getMessagesController().getInputChannel(-source);
@@ -620,85 +899,121 @@ public class FeedRecommendations extends BaseController {
                     final ArrayList<TLRPC.Chat> chats = ((TLRPC.messages_Chats) response).chats;
                     getMessagesStorage().putUsersAndChats(null, chats, true, true);
                     getMessagesController().putChats(chats, false);
-                    for (int i = 0; i < chats.size(); i++) {
-                        final long dialogId = -chats.get(i).id;
-                        final Float score = scores.get(dialogId);
-                        // the place in the list decides only between channels that are similar to the same number of the user's
-                        scores.put(dialogId, (score != null ? score : 0) + 1f + 0.01f * (chats.size() - i) / chats.size());
+                    final ArrayList<Long> ids = new ArrayList<>();
+                    for (int i = 0; i < chats.size() && ids.size() < MAX_SIMILAR_CHANNELS; i++) {
+                        if (ChatObject.isChannelAndNotMegaGroup(chats.get(i))) {
+                            ids.add(-chats.get(i).id);
+                        }
                     }
+                    similar.put(source, new Similar(getConnectionsManager().getCurrentTime(), ids));
                 });
             });
         }
         startQueue(() -> {
-            if (sources.isEmpty() || answers[0] > 0) {
-                final ArrayList<Long> found = new ArrayList<>();
-                for (long dialogId : scores.keySet()) {
-                    // hidden and joined ones are left out later: the user may change their mind
-                    if (!sources.contains(dialogId) && ChatObject.isChannelAndNotMegaGroup(getMessagesController().getChat(-dialogId))) {
-                        found.add(dialogId);
-                    }
-                }
-                Collections.sort(found, (a, b) -> {
-                    final int order = Float.compare(scores.get(b), scores.get(a));
-                    return order != 0 ? order : Long.compare(b, a);
-                });
-                channels.clear();
-                channels.addAll(found.subList(0, Math.min(found.size(), MAX_STORED_CHANNELS)));
-                if (!sources.isEmpty() && answers[0] * 2 >= sources.size()) {
-                    channelsTime = getConnectionsManager().getCurrentTime();
-                } // otherwise the next refresh asks again
-            } else if (channels.isEmpty()) {
+            if (answers[0] == 0 && similar.isEmpty()) {
                 failed = true;
                 onRefreshed();
                 return;
             }
+            rank();
             requestPosts();
         });
     }
 
+    /** The channels that are similar to several of the user's come first. */
+    private void rank() {
+        final LinkedHashSet<Long> sources = getAllSourceChannels();
+        similar.keySet().retainAll(sources);
+        final HashMap<Long, Float> scores = new HashMap<>();
+        for (Similar found : similar.values()) {
+            final int count = found.channels.size();
+            for (int i = 0; i < count; i++) {
+                final long dialogId = found.channels.get(i);
+                final Float score = scores.get(dialogId);
+                // the place in the list decides only between channels that are similar to the same number of the user's
+                scores.put(dialogId, (score != null ? score : 0) + 1f + 0.01f * (count - i) / count);
+            }
+        }
+        final ArrayList<Long> found = new ArrayList<>();
+        for (long dialogId : scores.keySet()) {
+            // hidden and joined ones are left out later: the user may change their mind
+            if (!sources.contains(dialogId)) {
+                found.add(dialogId);
+            }
+        }
+        Collections.sort(found, (a, b) -> {
+            final int order = Float.compare(scores.get(b), scores.get(a));
+            return order != 0 ? order : Long.compare(b, a);
+        });
+        channels.clear();
+        channels.addAll(found.subList(0, Math.min(found.size(), MAX_STORED_CHANNELS)));
+        final String key = getSourcesKey();
+        if (!key.equals(rankedSources)) {
+            rankedSources = key;
+            drop = Math.max(drop, DROP_OF_REMOVED_CHANNELS);
+        }
+        save();
+    }
+
+    /** A channel without posts in the chosen period gives its place to the next one. */
     private void requestPosts() {
-        final ArrayList<Long> active = getActiveChannels();
+        final ArrayDeque<Long> next = new ArrayDeque<>();
+        for (long dialogId : channels) {
+            if (canRecommend(dialogId) && !isSilent(dialogId)) {
+                next.add(dialogId);
+            }
+        }
         final HashMap<Long, ArrayList<Post>> received = new HashMap<>();
-        for (long dialogId : active) {
-            queue.add(() -> {
-                final TLRPC.TL_messages_getHistory req = new TLRPC.TL_messages_getHistory();
-                req.peer = getMessagesController().getInputPeer(dialogId);
-                req.limit = HISTORY_LIMIT;
-                send(req, response -> {
-                    if (!(response instanceof TLRPC.messages_Messages)) {
-                        return;
-                    }
-                    final TLRPC.messages_Messages history = (TLRPC.messages_Messages) response;
-                    getMessagesStorage().putUsersAndChats(history.users, history.chats, true, true);
-                    getMessagesController().putUsers(history.users, false);
-                    getMessagesController().putChats(history.chats, false);
-                    received.put(dialogId, selectPosts(dialogId, history.messages, getConnectionsManager().getCurrentTime()));
-                });
-            });
+        final int[] asked = new int[1];
+        for (int i = 0; i < MAX_CHANNELS; i++) {
+            requestNextPosts(next, asked, received);
         }
         startQueue(() -> {
-            if (!active.isEmpty() && received.isEmpty()) {
+            if (asked[0] > 0 && received.isEmpty()) {
                 failed = true;
             } else {
-                final ArrayList<Post> posts = new ArrayList<>();
-                for (Post post : loadedPosts) {
-                    if (active.contains(post.dialogId) && !received.containsKey(post.dialogId)) {
-                        posts.add(post); // this channel has not answered
-                    }
-                }
-                for (ArrayList<Post> list : received.values()) {
-                    posts.addAll(list);
-                }
-                loadedPosts = posts;
+                candidates = received;
+                refreshed = true;
                 postsTime = getConnectionsManager().getCurrentTime();
-                saveFile();
             }
             onRefreshed();
         });
     }
 
-    /** The recent posts that got more views than usual for this channel, the best first. */
-    private static ArrayList<Post> selectPosts(long dialogId, ArrayList<TLRPC.Message> history, int now) {
+    private void requestNextPosts(ArrayDeque<Long> next, int[] asked, HashMap<Long, ArrayList<Post>> received) {
+        if (next.isEmpty() || asked[0] >= MAX_ASKED_CHANNELS) {
+            return;
+        }
+        asked[0]++;
+        final long dialogId = next.poll();
+        ask(() -> {
+            final int limit = period > 3 ? LONG_HISTORY_LIMIT : HISTORY_LIMIT;
+            final TLRPC.TL_messages_getHistory req = new TLRPC.TL_messages_getHistory();
+            req.peer = getMessagesController().getInputPeer(dialogId);
+            req.limit = limit;
+            send(req, response -> {
+                if (!(response instanceof TLRPC.messages_Messages)) {
+                    return;
+                }
+                final TLRPC.messages_Messages history = (TLRPC.messages_Messages) response;
+                getMessagesStorage().putUsersAndChats(history.users, history.chats, true, true);
+                getMessagesController().putUsers(history.users, false);
+                getMessagesController().putChats(history.chats, false);
+                final int now = getConnectionsManager().getCurrentTime();
+                final ArrayList<Post> posts = getPosts(dialogId, history.messages, limit, now);
+                received.put(dialogId, choosePosts(posts, now));
+                if (posts.isEmpty() || now - posts.get(posts.size() - 1).date() >= period * DAY) {
+                    silent.put(dialogId, now);
+                    requestNextPosts(next, asked, received);
+                } else {
+                    silent.remove(dialogId);
+                }
+            });
+        });
+    }
+
+    /** The oldest first. */
+    private static ArrayList<Post> getPosts(long dialogId, ArrayList<TLRPC.Message> history, int limit, int now) {
         final ArrayList<TLRPC.Message> messages = new ArrayList<>(history);
         Collections.sort(messages, (a, b) -> Integer.compare(a.id, b.id));
         final ArrayList<ArrayList<TLRPC.Message>> posts = new ArrayList<>();
@@ -718,15 +1033,24 @@ public class FeedRecommendations extends BaseController {
                 posts.add(post);
             }
         }
-        if (!posts.isEmpty() && posts.get(0).get(0).grouped_id != 0 && messages.size() >= HISTORY_LIMIT) {
+        if (!posts.isEmpty() && posts.get(0).get(0).grouped_id != 0 && messages.size() >= limit) {
             posts.remove(0); // the beginning of this album may be missing
         }
+        final ArrayList<Post> result = new ArrayList<>();
+        for (int i = 0; i < posts.size(); i++) {
+            result.add(new Post(dialogId, now, posts.get(i)));
+        }
+        return result;
+    }
+
+    /** The posts of the chosen period: the ones that got more views than usual for this channel, or all of them. The best (the newest) first. */
+    private ArrayList<Post> choosePosts(ArrayList<Post> posts, int now) {
         final ArrayList<Integer> usual = new ArrayList<>();
         final ArrayList<Integer> all = new ArrayList<>();
         for (int i = 0; i < posts.size(); i++) {
-            final int views = getViews(posts.get(i));
+            final int views = getViews(posts.get(i).messages);
             all.add(views);
-            if (now - posts.get(i).get(0).date >= FRESH_AGE) {
+            if (now - posts.get(i).date() >= FRESH_AGE) {
                 usual.add(views);
             }
         }
@@ -735,14 +1059,15 @@ public class FeedRecommendations extends BaseController {
             return result;
         }
         final int median = getMedian(usual.size() >= MIN_USUAL_POSTS ? usual : all);
-        for (int i = 0; i < posts.size(); i++) {
-            final int views = getViews(posts.get(i));
-            if (views > median && now - posts.get(i).get(0).date < POSTS_AGE) {
-                result.add(new Post(dialogId, (float) views / Math.max(1, median), posts.get(i)));
+        for (int i = posts.size() - 1; i >= 0; i--) {
+            if (now - posts.get(i).date() < period * DAY && (!onlyPopular || getViews(posts.get(i).messages) > median)) {
+                result.add(posts.get(i));
             }
         }
-        Collections.sort(result, (a, b) -> Float.compare(b.score, a.score));
-        return new ArrayList<>(result.subList(0, Math.min(result.size(), MAX_STORED_POSTS)));
+        if (onlyPopular) {
+            Collections.sort(result, (a, b) -> Integer.compare(getViews(b.messages), getViews(a.messages)));
+        }
+        return result;
     }
 
     private static int getViews(ArrayList<TLRPC.Message> post) {
@@ -766,45 +1091,134 @@ public class FeedRecommendations extends BaseController {
         getNotificationCenter().postNotificationName(NotificationCenter.feedUnreadUpdated);
     }
 
-    /** Takes the posts to show out of the loaded ones: the seen ones go away. */
-    private void select() {
-        final int now = getConnectionsManager().getCurrentTime();
-        for (Iterator<Integer> it = seen.values().iterator(); it.hasNext(); ) {
-            if (now - it.next() > SEEN_PERIOD) {
-                it.remove();
-            }
-        }
-        final HashMap<Long, Integer> counts = new HashMap<>();
-        for (Map.Entry<String, Integer> entry : seen.entrySet()) {
-            if (now - entry.getValue() < POSTS_AGE) {
-                final long dialogId = Long.parseLong(entry.getKey().substring(0, entry.getKey().indexOf('_')));
-                final Integer count = counts.get(dialogId);
-                counts.put(dialogId, count == null ? 1 : count + 1);
-            }
-        }
-        keepPinnedPosts();
-        final ArrayList<Post> posts = new ArrayList<>(pinnedPosts);
-        for (int i = 0; i < loadedPosts.size(); i++) { // the best posts of a channel go first
-            final Post post = loadedPosts.get(i);
-            final Integer count = counts.get(post.dialogId);
-            if (count != null && count >= MAX_POSTS || seen.containsKey(post.key()) || now - post.first().date >= POSTS_AGE ||
-                    !canRecommend(post.dialogId) || find(pinnedPosts, post.dialogId, post.first().id) != null || isFiltered(post)) {
-                continue;
-            }
-            counts.put(post.dialogId, count == null ? 1 : count + 1);
-            posts.add(post);
-        }
-        Collections.sort(posts, (a, b) -> FeedController.comparePosts(a.first().date, a.dialogId, a.first().id, b.first().date, b.dialogId, b.first().id));
+    private void setShown(ArrayList<Post> posts) {
         shown = posts;
-        updated = false;
+        shownById.clear();
+        for (int i = 0; i < posts.size(); i++) {
+            final Post post = posts.get(i);
+            for (int a = 0; a < post.messages.size(); a++) {
+                shownById.put(post.dialogId + "_" + post.messages.get(a).id, post);
+            }
+        }
+        readBoundaries.clear();
         unreadCount = -1;
         generation++;
-        controller.setPosition(FOLDER_ID, null);
+    }
+
+    /** Adds the new posts after the seen ones, and removes what is too old. */
+    private void select() {
+        final int now = getConnectionsManager().getCurrentTime();
+        final HashSet<String> pinned = new HashSet<>();
+        for (FeedController.Pin pin : controller.getPins(FOLDER_ID)) {
+            pinned.add(pin.dialogId + "_" + pin.messageId);
+        }
+        final ArrayList<Post> kept = new ArrayList<>();
+        for (int i = 0; shown != null && i < shown.size(); i++) {
+            final Post post = shown.get(i);
+            if (!isPinned(post, pinned) && (now - post.time > HISTORY_AGE ||
+                    !isSeen(post) && refreshed && (drop == DROP_UNREAD || drop == DROP_OF_REMOVED_CHANNELS && !channels.contains(post.dialogId)))) {
+                continue;
+            }
+            kept.add(post);
+        }
+        final HashSet<String> keptKeys = new HashSet<>();
+        final HashMap<Long, Integer> counts = new HashMap<>();
+        // a channel is read up to a post, as any chat: older posts can't come after it
+        final HashMap<Long, Integer> seenIds = new HashMap<>();
+        for (Post post : kept) {
+            keptKeys.add(post.key);
+            if (now - post.date() < period * DAY) {
+                final Integer count = counts.get(post.dialogId);
+                counts.put(post.dialogId, count == null ? 1 : count + 1);
+            }
+            if (isSeen(post)) {
+                putMax(seenIds, post.dialogId, post.lastId());
+            }
+        }
+        for (Iterator<Map.Entry<String, Integer>> it = seen.entrySet().iterator(); it.hasNext(); ) {
+            final Map.Entry<String, Integer> entry = it.next();
+            if (!keptKeys.contains(entry.getKey()) && now - entry.getValue() > HISTORY_AGE) {
+                it.remove();
+                continue;
+            }
+            final int separator = entry.getKey().indexOf('_');
+            putMax(seenIds, Long.parseLong(entry.getKey().substring(0, separator)), Integer.parseInt(entry.getKey().substring(separator + 1)));
+        }
+        final ArrayList<Post> added = new ArrayList<>();
+        for (Map.Entry<Long, ArrayList<Post>> entry : candidates.entrySet()) {
+            final long dialogId = entry.getKey();
+            if (!canRecommend(dialogId)) {
+                continue;
+            }
+            final Integer seenId = seenIds.get(dialogId);
+            final Integer keptCount = counts.get(dialogId);
+            int count = keptCount != null ? keptCount : 0;
+            for (Post post : entry.getValue()) {
+                if (count >= postsPerChannel) {
+                    break;
+                }
+                if (now - post.date() >= period * DAY || seenId != null && post.first().id <= seenId || keptKeys.contains(post.key) || isFiltered(post)) {
+                    continue;
+                }
+                count++;
+                added.add(post);
+            }
+        }
+        candidates = new HashMap<>();
+        updated = false;
+        if (refreshed) {
+            refreshed = false;
+            drop = KEEP_UNREAD;
+        }
+        final boolean changed = shown == null || !added.isEmpty() || kept.size() != shown.size();
+        if (changed) {
+            ArrayList<Post> posts = kept;
+            if (!added.isEmpty()) {
+                posts = new ArrayList<>();
+                final ArrayList<Post> unread = new ArrayList<>(added);
+                for (Post post : kept) {
+                    (isSeen(post) ? posts : unread).add(post);
+                }
+                Collections.sort(unread, (a, b) -> FeedController.comparePosts(a.date(), a.dialogId, a.first().id, b.date(), b.dialogId, b.first().id));
+                posts.addAll(unread);
+                for (Iterator<Post> it = posts.iterator(); posts.size() > MAX_HISTORY && it.hasNext(); ) {
+                    if (!isPinned(it.next(), pinned)) {
+                        it.remove();
+                    }
+                }
+                controller.setPosition(FOLDER_ID, null); // it opens at the first unread post
+            }
+            setShown(posts);
+            saveFile();
+        }
         save();
+    }
+
+    private static void putMax(HashMap<Long, Integer> ids, long dialogId, int id) {
+        final Integer was = ids.get(dialogId);
+        if (was == null || was < id) {
+            ids.put(dialogId, id);
+        }
+    }
+
+    private static boolean isPinned(Post post, HashSet<String> pinned) {
+        for (int i = 0; i < post.messages.size() && !pinned.isEmpty(); i++) {
+            if (pinned.contains(post.dialogId + "_" + post.messages.get(i).id)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Hidden posts do not take the places of others. */
     private boolean isFiltered(Post post) {
+        if (post.filtered == null) {
+            post.filtered = checkFiltered(post);
+        }
+        return post.filtered;
+    }
+
+    private boolean checkFiltered(Post post) {
         if (!controller.getFilters().isActive(FOLDER_ID)) {
             return false;
         }
@@ -821,63 +1235,35 @@ public class FeedRecommendations extends BaseController {
         return true;
     }
 
-    @Nullable
-    private static Post find(@Nullable ArrayList<Post> posts, long dialogId, int messageId) {
-        for (int i = 0; posts != null && i < posts.size(); i++) {
-            if (posts.get(i).dialogId == dialogId && posts.get(i).contains(messageId)) {
-                return posts.get(i);
-            }
-        }
-        return null;
-    }
-
-    private void keepPinnedPosts() {
-        final ArrayList<Post> kept = new ArrayList<>();
-        for (FeedController.Pin pin : controller.getPins(FOLDER_ID)) {
-            Post post = find(shown, pin.dialogId, pin.messageId);
-            if (post == null) {
-                post = find(loadedPosts, pin.dialogId, pin.messageId);
-            }
-            if (post == null) {
-                post = find(pinnedPosts, pin.dialogId, pin.messageId);
-            }
-            if (post != null) {
-                kept.add(post);
-            }
-        }
-        if (!kept.equals(pinnedPosts)) {
-            pinnedPosts = kept;
-            saveFile();
-        }
-    }
-
     ArrayList<Long> getChannels() {
         final ArrayList<Long> result = new ArrayList<>();
         if (shown == null) {
             return result;
         }
+        final LinkedHashSet<Long> ids = new LinkedHashSet<>();
         for (int i = 0; i < shown.size(); i++) {
-            result.add(shown.get(i).dialogId);
-        }
-        result.addAll(controller.getPinnedChannels(FOLDER_ID));
-        final ArrayList<Long> channels = new ArrayList<>();
-        for (long dialogId : result) {
-            if (!channels.contains(dialogId) && getMessagesController().getChat(-dialogId) != null) {
-                channels.add(dialogId);
+            if (!hidden.contains(shown.get(i).dialogId)) {
+                ids.add(shown.get(i).dialogId);
             }
         }
-        return channels;
+        ids.addAll(controller.getPinnedChannels(FOLDER_ID));
+        for (long dialogId : ids) {
+            if (getMessagesController().getChat(-dialogId) != null) {
+                result.add(dialogId);
+            }
+        }
+        return result;
     }
 
     boolean isPostVisible(long dialogId, int messageId) {
-        return !hidden.contains(dialogId) && find(shown, dialogId, messageId) != null;
+        return !hidden.contains(dialogId) && shownById.containsKey(dialogId + "_" + messageId);
     }
 
     private boolean isSeen(Post post) {
-        return seen.containsKey(post.key()) || pinnedPosts.contains(post);
+        return seen.containsKey(post.key);
     }
 
-    /** The messages of the folder, the newest first. */
+    /** The messages of the folder, the last ones first. */
     public ArrayList<TLRPC.Message> getMessages() {
         final ArrayList<TLRPC.Message> result = new ArrayList<>();
         for (int i = 0; shown != null && i < shown.size(); i++) {
@@ -897,26 +1283,28 @@ public class FeedRecommendations extends BaseController {
 
     /** The posts of a channel are seen in the order of their ids, as in any chat. */
     int getReadBoundary(long dialogId) {
-        int boundary = 0;
-        for (int i = 0; shown != null && i < shown.size(); i++) {
-            if (shown.get(i).dialogId == dialogId && isSeen(shown.get(i))) {
-                boundary = Math.max(boundary, shown.get(i).lastId());
+        if (readBoundaries.isEmpty()) {
+            readBoundaries.put(0L, 0); // counted
+            for (int i = 0; shown != null && i < shown.size(); i++) {
+                if (isSeen(shown.get(i))) {
+                    putMax(readBoundaries, shown.get(i).dialogId, shown.get(i).lastId());
+                }
             }
         }
-        return boundary;
+        final Integer boundary = readBoundaries.get(dialogId);
+        return boundary != null ? boundary : 0;
     }
 
-    /** They leave the folder with the next refresh and do not come back. */
     void onPostsRead(long dialogId, int maxId) {
         boolean changed = false;
         for (int i = 0; shown != null && i < shown.size(); i++) {
             final Post post = shown.get(i);
             if (post.dialogId == dialogId && post.first().id <= maxId) {
-                changed |= seen.put(post.key(), post.first().date) == null;
+                changed |= seen.put(post.key, post.date()) == null;
             }
         }
         if (changed) {
-            save();
+            saveLater();
             onUnreadChanged();
         }
     }
@@ -925,7 +1313,7 @@ public class FeedRecommendations extends BaseController {
     void markAsRead() {
         boolean changed = false;
         for (int i = 0; shown != null && i < shown.size(); i++) {
-            changed |= !hidden.contains(shown.get(i).dialogId) && seen.put(shown.get(i).key(), shown.get(i).first().date) == null;
+            changed |= !hidden.contains(shown.get(i).dialogId) && seen.put(shown.get(i).key, shown.get(i).date()) == null;
         }
         if (changed) {
             save();
@@ -935,11 +1323,20 @@ public class FeedRecommendations extends BaseController {
 
     private void onUnreadChanged() {
         unreadCount = -1;
+        readBoundaries.clear();
         getNotificationCenter().postNotificationName(NotificationCenter.feedUnreadUpdated);
     }
 
     void onFiltersChanged() {
         unreadCount = -1;
+        for (int i = 0; shown != null && i < shown.size(); i++) {
+            shown.get(i).filtered = null;
+        }
+        for (ArrayList<Post> posts : candidates.values()) {
+            for (Post post : posts) {
+                post.filtered = null;
+            }
+        }
     }
 
     /** Photos of an album count one by one, as in any chat. */
@@ -962,15 +1359,13 @@ public class FeedRecommendations extends BaseController {
         return hidden.contains(dialogId);
     }
 
-    ArrayList<Long> getHidden() {
+    public ArrayList<Long> getHidden() {
         return new ArrayList<>(hidden);
     }
 
     /** From a copy of the themes. */
-    void setHidden(HashSet<Long> dialogIds, boolean replace) {
-        if (replace) {
-            hidden.clear();
-        }
+    void setHidden(ArrayList<Long> dialogIds) {
+        hidden.clear();
         hidden.addAll(dialogIds);
         save();
         onUnreadChanged();
@@ -997,7 +1392,7 @@ public class FeedRecommendations extends BaseController {
         getNotificationCenter().postNotificationName(NotificationCenter.feedRecommendationsUpdated);
     }
 
-    // search, only in the posts that are shown
+    // search, only in the posts of the folder
 
     public ArrayList<TLRPC.Message> search(String query) {
         final ArrayList<TLRPC.Message> result = new ArrayList<>();

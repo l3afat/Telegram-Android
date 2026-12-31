@@ -39,6 +39,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.Map;
 import java.util.TreeSet;
 
@@ -57,7 +58,11 @@ public class FeedController extends BaseController implements NotificationCenter
     private static final String KEY_MAIN_FOLDER = "main_folder";
     private static final String KEY_RECOMMENDATIONS_PLACE = "recommendations_place";
     private static final String KEY_COUNTER = "counter";
+    private static final String KEY_NOT_COUNTED = "not_counted";
     private static final String KEY_MEDIA_TABS = "media_tabs";
+    private static final String KEY_KNOWN_TABS = "known_tabs_";
+    private static final String KEY_NO_SIMILAR = "no_similar_";
+    private static final int NO_SIMILAR_PERIOD = 7 * 24 * 60 * 60;
 
     /** Which folder the feed opens at: one of these or a folder's id. */
     public static final int MAIN_LAST_OPENED = 0;
@@ -168,6 +173,8 @@ public class FeedController extends BaseController implements NotificationCenter
     /** Where the hidden recommendations are among the other folders in the settings. */
     private int recommendationsPlace;
     private boolean counterEnabled = true;
+    /** The folders whose unread posts are not in the counter. */
+    private final HashSet<Integer> notCounted = new HashSet<>();
     /** Folder's id to its pinned posts, newest first. */
     private final SparseArray<ArrayList<Pin>> pins = new SparseArray<>();
     private final HashSet<Long> requestedDialogs = new HashSet<>();
@@ -288,6 +295,7 @@ public class FeedController extends BaseController implements NotificationCenter
             mainFolder = Math.max(MAIN_LAST_OPENED, preferences.getInt(KEY_MAIN_FOLDER, MAIN_LAST_OPENED)); // -1 and -2 were the leftmost and the rightmost ones
             recommendationsPlace = preferences.getInt(KEY_RECOMMENDATIONS_PLACE, 0);
             counterEnabled = preferences.getBoolean(KEY_COUNTER, true);
+            setNotCounted(preferences.getString(KEY_NOT_COUNTED, Integer.toString(FeedRecommendations.FOLDER_ID)));
             loadPins(preferences.getString(KEY_PINS, null));
         } catch (Exception e) {
             FileLog.e(e);
@@ -374,6 +382,7 @@ public class FeedController extends BaseController implements NotificationCenter
             mainFolder = MAIN_LAST_OPENED;
             recommendationsPlace = 0;
             counterEnabled = true;
+            setNotCounted(Integer.toString(FeedRecommendations.FOLDER_ID));
             pins.clear();
             checkedPins.clear();
             recommendations.clear();
@@ -485,6 +494,42 @@ public class FeedController extends BaseController implements NotificationCenter
         getNotificationCenter().postNotificationName(NotificationCenter.feedUnreadUpdated);
     }
 
+    public boolean isFolderCounted(int folderId) {
+        return !notCounted.contains(folderId);
+    }
+
+    /** Without any the counter is off, and shows the same as before when it is on again. */
+    public void setCountedFolders(HashSet<Integer> folderIds) {
+        for (MessagesController.DialogFilter folder : folderIds.isEmpty() ? new ArrayList<MessagesController.DialogFilter>() : getFolders()) {
+            if (folderIds.contains(folder.id)) {
+                notCounted.remove(folder.id);
+            } else {
+                notCounted.add(folder.id);
+            }
+        }
+        saveNotCounted();
+        setCounterEnabled(!folderIds.isEmpty());
+    }
+
+    private String getNotCounted() {
+        final ArrayList<Integer> ids = new ArrayList<>(notCounted);
+        Collections.sort(ids);
+        return TextUtils.join(",", ids);
+    }
+
+    private void setNotCounted(String ids) {
+        notCounted.clear();
+        for (String id : ids.split(",")) {
+            if (!id.isEmpty()) {
+                notCounted.add(Integer.parseInt(id));
+            }
+        }
+    }
+
+    private void saveNotCounted() {
+        getPreferences().edit().putString(KEY_NOT_COUNTED, getNotCounted()).apply();
+    }
+
     /** Adds the folder or applies its changed name, colour and channels. */
     public void saveFolder(MessagesController.DialogFilter folder) {
         if (getFolder(folder.id) == null) {
@@ -502,6 +547,11 @@ public class FeedController extends BaseController implements NotificationCenter
             setMainFolder(MAIN_LAST_OPENED);
         }
         deletePhoto(folder.id);
+        // the next new folder may get the same id
+        notCounted.remove(folder.id);
+        saveNotCounted();
+        recommendations.onFolderRemoved(folder.id);
+        getPreferences().edit().remove(KEY_MEDIA_TABS + "_" + folder.id).remove(KEY_KNOWN_TABS + folder.id).remove(KEY_NO_SIMILAR + folder.id).apply();
         onFoldersChanged();
     }
 
@@ -531,7 +581,17 @@ public class FeedController extends BaseController implements NotificationCenter
         json.put("main", mainFolder);
         json.put("recommendationsPlace", recommendationsPlace);
         json.put("counter", counterEnabled);
+        json.put("notCounted", getNotCounted());
         json.put("tabs", getPreferences().getString(KEY_MEDIA_TABS, ""));
+        final JSONObject folderTabs = new JSONObject();
+        for (MessagesController.DialogFilter folder : getAllFolders()) {
+            final String tabs = getPreferences().getString(KEY_MEDIA_TABS + "_" + folder.id, null);
+            if (tabs != null) {
+                folderTabs.put(Integer.toString(folder.id), tabs);
+            }
+        }
+        json.put("folderTabs", folderTabs);
+        json.put("recommendations", recommendations.exportSettings());
         final ArrayList<Long> hidden = recommendations.getHidden();
         Collections.sort(hidden);
         json.put("hiddenRecommendations", new JSONArray(hidden));
@@ -541,6 +601,7 @@ public class FeedController extends BaseController implements NotificationCenter
     /** What is needed to find the channels again, and where the feed's part of each begins. */
     JSONArray exportChannels() throws Exception {
         final HashSet<Long> ids = new HashSet<>(getPinnedChannels(FeedRecommendations.FOLDER_ID));
+        ids.addAll(recommendations.getHidden());
         for (int i = 0; i < channels.size(); i++) {
             ids.add(channels.keyAt(i));
         }
@@ -564,14 +625,12 @@ public class FeedController extends BaseController implements NotificationCenter
 
     /** @return the number of the channels that are left out, null if the copy is broken: then nothing is changed */
     @Nullable
-    Integer importThemes(JSONObject json, boolean replace) {
+    Integer importThemes(JSONObject json) {
         final ArrayList<MessagesController.DialogFilter> added = new ArrayList<>();
-        /* The id in the copy to the id here. */
-        final HashMap<Integer, Integer> ids = new HashMap<>();
         final HashMap<Integer, byte[]> pictures = new HashMap<>();
         final ArrayList<Channel> restored = new ArrayList<>();
         final HashMap<Integer, ArrayList<Pin>> restoredPins = new HashMap<>();
-        final HashSet<Long> hidden = new HashSet<>();
+        final ArrayList<Long> hidden = new ArrayList<>();
         final HashSet<Long> skipped = new HashSet<>();
         final JSONObject filtersJson;
         try {
@@ -580,10 +639,8 @@ public class FeedController extends BaseController implements NotificationCenter
             final HashSet<Long> available = backup.getAvailable(peers);
             final JSONArray themes = json.getJSONArray("themes");
             final JSONObject photosJson = json.getJSONObject("photos");
-            int newId = getNewFolderId();
             for (int i = 0; i < themes.length(); i++) {
                 final MessagesController.DialogFilter folder = parseFolder(themes.getJSONObject(i));
-                final int savedId = folder.id;
                 final JSONArray channelIds = themes.getJSONObject(i).getJSONArray("channels");
                 for (int a = 0; a < channelIds.length(); a++) {
                     final long dialogId = channelIds.getLong(a);
@@ -593,23 +650,14 @@ public class FeedController extends BaseController implements NotificationCenter
                         skipped.add(dialogId);
                     }
                 }
-                if (!replace) {
-                    if (savedId == FeedRecommendations.FOLDER_ID ? hasRecommendations() : hasSameFolder(folder)) {
-                        continue;
-                    }
-                    if (savedId != FeedRecommendations.FOLDER_ID) {
-                        folder.id = newId++;
-                    }
-                }
-                ids.put(savedId, folder.id);
                 added.add(folder);
-                final String picture = photosJson.optString(Integer.toString(savedId));
+                final String picture = photosJson.optString(Integer.toString(folder.id));
                 if (!picture.isEmpty()) {
                     pictures.put(folder.id, Base64.decode(picture, Base64.NO_WRAP));
                 }
             }
             filtersJson = json.getJSONObject("filters");
-            new FeedFilters(this).parse(filtersJson, null);
+            new FeedFilters(this).parse(filtersJson);
             for (int i = 0; i < peers.length(); i++) {
                 final JSONObject peer = peers.getJSONObject(i);
                 final long dialogId = peer.getLong("id");
@@ -622,15 +670,12 @@ public class FeedController extends BaseController implements NotificationCenter
             final JSONArray pinsJson = json.getJSONArray("pins");
             for (int i = 0; i < pinsJson.length(); i++) {
                 final JSONObject object = pinsJson.getJSONObject(i);
-                final int savedId = object.getInt("folder");
-                final Integer folderId = savedId == FeedRecommendations.FOLDER_ID ? (Integer) savedId : ids.get(savedId);
-                if (folderId != null) {
-                    ArrayList<Pin> list = restoredPins.get(folderId);
-                    if (list == null) {
-                        restoredPins.put(folderId, list = new ArrayList<>());
-                    }
-                    list.add(parsePin(object));
+                final int folderId = object.getInt("folder");
+                ArrayList<Pin> list = restoredPins.get(folderId);
+                if (list == null) {
+                    restoredPins.put(folderId, list = new ArrayList<>());
                 }
+                list.add(parsePin(object));
             }
             final JSONArray hiddenJson = json.getJSONArray("hiddenRecommendations");
             for (int i = 0; i < hiddenJson.length(); i++) {
@@ -641,15 +686,18 @@ public class FeedController extends BaseController implements NotificationCenter
             return null;
         }
 
-        if (replace) {
-            for (int i = photos.size() - 1; i >= 0; i--) {
-                deletePhoto(photos.keyAt(i));
-            }
-            folders.clear();
-            positions.clear();
-            pins.clear();
-            filters.clear();
+        for (int i = photos.size() - 1; i >= 0; i--) {
+            deletePhoto(photos.keyAt(i));
         }
+        final SharedPreferences.Editor editor = getPreferences().edit();
+        for (MessagesController.DialogFilter folder : getAllFolders()) {
+            editor.remove(KEY_MEDIA_TABS + "_" + folder.id).remove(KEY_KNOWN_TABS + folder.id).remove(KEY_NO_SIMILAR + folder.id);
+        }
+        editor.apply();
+        folders.clear();
+        positions.clear();
+        pins.clear();
+        filters.clear();
         folders.addAll(added);
         for (HashMap.Entry<Integer, byte[]> entry : pictures.entrySet()) {
             final String name = entry.getKey() + "_" + System.currentTimeMillis() + ".jpg";
@@ -672,12 +720,12 @@ public class FeedController extends BaseController implements NotificationCenter
             }
         }
         try {
-            filters.parse(filtersJson, replace ? null : ids);
+            filters.parse(filtersJson);
         } catch (Exception e) {
             FileLog.e(e); // it was read above
         }
         saveFilters();
-        recommendations.setHidden(hidden, replace);
+        recommendations.setHidden(hidden);
         for (HashMap.Entry<Integer, ArrayList<Pin>> entry : restoredPins.entrySet()) {
             for (Pin pin : entry.getValue()) {
                 if (canPin(entry.getKey(), pin.dialogId)) {
@@ -686,31 +734,35 @@ public class FeedController extends BaseController implements NotificationCenter
             }
         }
         savePins();
-        if (replace) {
-            setRecommendationsPlace(json.optInt("recommendationsPlace"));
-            final int main = json.optInt("main", MAIN_LAST_OPENED);
-            setMainFolder(getFolder(main) != null ? main : MAIN_LAST_OPENED);
-            getPreferences().edit().putString(KEY_MEDIA_TABS, json.optString("tabs")).apply();
-            setCounterEnabled(json.optBoolean("counter", true));
+        setRecommendationsPlace(json.optInt("recommendationsPlace"));
+        final int main = json.optInt("main", MAIN_LAST_OPENED);
+        setMainFolder(getFolder(main) != null ? main : MAIN_LAST_OPENED);
+        final SharedPreferences.Editor tabsEditor = getPreferences().edit();
+        tabsEditor.putString(KEY_MEDIA_TABS, json.optString("tabs"));
+        try {
+            // not in the copies of the first version with them
+            final JSONObject folderTabs = json.optJSONObject("folderTabs");
+            for (Iterator<String> it = folderTabs != null ? folderTabs.keys() : Collections.emptyIterator(); it.hasNext(); ) {
+                final String id = it.next();
+                tabsEditor.putString(KEY_MEDIA_TABS + "_" + id, folderTabs.getString(id));
+            }
+            setNotCounted(json.optString("notCounted", Integer.toString(FeedRecommendations.FOLDER_ID)));
+            final JSONObject settings = json.optJSONObject("recommendations");
+            if (settings != null) {
+                recommendations.importSettings(settings);
+            }
+        } catch (Exception e) {
+            FileLog.e(e);
         }
+        tabsEditor.apply();
+        saveNotCounted();
+        setCounterEnabled(json.optBoolean("counter", true));
         onFoldersChanged();
         reconcile();
         getNotificationCenter().postNotificationName(NotificationCenter.feedPinsUpdated);
         getNotificationCenter().postNotificationName(NotificationCenter.feedFiltersUpdated);
         return skipped.size();
     }
-
-    /** Adding a copy to the themes that it was made of does not double them. */
-    private boolean hasSameFolder(MessagesController.DialogFilter folder) {
-        for (MessagesController.DialogFilter other : folders) {
-            if (other.id != FeedRecommendations.FOLDER_ID && TextUtils.equals(other.name, folder.name) && new HashSet<>(other.alwaysShow).equals(new HashSet<>(folder.alwaysShow))) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    // the photos of the folders, they are only on this device
 
     private File getPhotosDir() {
         final File dir = new File(ApplicationLoader.getFilesDirFixed(), "feed_photos_" + currentAccount);
@@ -854,20 +906,24 @@ public class FeedController extends BaseController implements NotificationCenter
         }
     }
 
-    // the tabs with the media on the pages of the folders, in one order for all of them
+    // the tabs with the media on the pages of the folders
 
     private static final int[] MEDIA_TABS = {
         SharedMediaLayout.TAB_STORIES, SharedMediaLayout.TAB_PHOTOVIDEO, SharedMediaLayout.TAB_FILES, SharedMediaLayout.TAB_LINKS,
         SharedMediaLayout.TAB_AUDIO, SharedMediaLayout.TAB_VOICE, SharedMediaLayout.TAB_GIF, SharedMediaLayout.TAB_RECOMMENDED_CHANNELS
     };
 
-    public ArrayList<Integer> getMediaTabs() {
+    /** All of them, also the empty ones, in the order of the user. */
+    public ArrayList<Integer> getMediaTabs(int folderId) {
         final ArrayList<Integer> tabs = new ArrayList<>();
         for (int tab : MEDIA_TABS) {
-            tabs.add(tab);
+            if (tab != SharedMediaLayout.TAB_STORIES || folderId != FeedRecommendations.FOLDER_ID) {
+                tabs.add(tab);
+            }
         }
         final ArrayList<Integer> result = new ArrayList<>();
-        for (String id : getPreferences().getString(KEY_MEDIA_TABS, "").split(",")) {
+        final String common = getPreferences().getString(KEY_MEDIA_TABS, ""); // of the versions with one order for all the folders
+        for (String id : getPreferences().getString(KEY_MEDIA_TABS + "_" + folderId, common).split(",")) {
             final Integer tab = Utilities.parseInt(id);
             if (!id.isEmpty() && tabs.remove(tab)) {
                 result.add(tab);
@@ -877,8 +933,60 @@ public class FeedController extends BaseController implements NotificationCenter
         return result;
     }
 
-    public void setMediaTabs(ArrayList<Integer> tabs) {
-        getPreferences().edit().putString(KEY_MEDIA_TABS, TextUtils.join(",", tabs)).apply();
+    /** @param tabs the shown ones: the others keep their places */
+    public void setMediaTabs(int folderId, ArrayList<Integer> tabs) {
+        final ArrayList<Integer> all = getMediaTabs(folderId);
+        int index = 0;
+        for (int i = 0; i < all.size(); i++) {
+            if (tabs.contains(all.get(i))) {
+                all.set(i, tabs.get(index++));
+            }
+        }
+        getPreferences().edit().putString(KEY_MEDIA_TABS + "_" + folderId, TextUtils.join(",", all)).apply();
+    }
+
+    /** The tabs that were empty the last time, null if it is not known. */
+    @Nullable
+    public HashSet<Integer> getEmptyTabs(int folderId) {
+        final String ids = getPreferences().getString(KEY_KNOWN_TABS + folderId, null);
+        if (ids == null) {
+            return null;
+        }
+        final HashSet<Integer> result = new HashSet<>();
+        for (String id : ids.split(",")) {
+            if (!id.isEmpty()) {
+                result.add(Utilities.parseInt(id));
+            }
+        }
+        return result;
+    }
+
+    public void setEmptyTabs(int folderId, HashSet<Integer> tabs) {
+        getPreferences().edit().putString(KEY_KNOWN_TABS + folderId, TextUtils.join(",", tabs)).apply();
+    }
+
+    private String getChannelsKey(int folderId) {
+        final ArrayList<Long> ids = new ArrayList<>(getChannels(folderId));
+        Collections.sort(ids);
+        return Utilities.MD5(TextUtils.join(",", ids));
+    }
+
+    /** Telegram has lately found no similar channels for any of the channels of the folder. */
+    public boolean hasNoSimilarChannels(int folderId) {
+        final String value = getPreferences().getString(KEY_NO_SIMILAR + folderId, null);
+        final int separator = value != null ? value.indexOf('_') : -1;
+        return separator > 0 && Math.abs(getConnectionsManager().getCurrentTime() - Utilities.parseInt(value.substring(0, separator))) < NO_SIMILAR_PERIOD &&
+            value.substring(separator + 1).equals(getChannelsKey(folderId));
+    }
+
+    public void setNoSimilarChannels(int folderId, boolean none) {
+        final SharedPreferences.Editor editor = getPreferences().edit();
+        if (none) {
+            editor.putString(KEY_NO_SIMILAR + folderId, getConnectionsManager().getCurrentTime() + "_" + getChannelsKey(folderId));
+        } else {
+            editor.remove(KEY_NO_SIMILAR + folderId);
+        }
+        editor.apply();
     }
 
     public void onFoldersReordered() {
@@ -1281,14 +1389,14 @@ public class FeedController extends BaseController implements NotificationCenter
         return count;
     }
 
-    /** Without the recommendations. A channel in several folders counts once, as the folder that hides the fewest of its posts shows it. */
+    /** Of the folders in the counter. A channel in several of them counts once, as the folder that hides the fewest of its posts shows it. */
     public int getUnreadCount() {
-        int count = 0;
+        int count = hasRecommendations() && isFolderCounted(FeedRecommendations.FOLDER_ID) ? getFolderUnreadCount(FeedRecommendations.FOLDER_ID) : 0;
         for (int i = 0; i < channels.size(); i++) {
             final long dialogId = channels.keyAt(i);
             int channelCount = 0;
             for (int a = 0; a < folders.size(); a++) {
-                if (folders.get(a).alwaysShow.contains(dialogId)) {
+                if (isFolderCounted(folders.get(a).id) && folders.get(a).alwaysShow.contains(dialogId)) {
                     channelCount = Math.max(channelCount, getUnreadCount(folders.get(a).id, dialogId));
                 }
             }

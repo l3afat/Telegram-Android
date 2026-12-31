@@ -239,7 +239,7 @@ public class FeedFiltersActivity extends UniversalFragment {
                     final MessagesController.DialogFilter folder = folders.get(i);
                     items.add(UItem.asSettingsCell(ID_FOLDER + i, folder.name, getString(getFilters().hasOwnRules(folder.id) ? R.string.FeedFiltersFolderOwn : R.string.FeedFiltersFolderCommon)));
                 }
-                items.add(UItem.asShadow(getString(R.string.FeedFiltersFoldersInfo)));
+                items.add(UItem.asShadow(getString(R.string.FeedFiltersAll)));
             }
         } else {
             final boolean own = getFilters().hasOwnRules(folderId);

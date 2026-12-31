@@ -30,6 +30,8 @@ import android.util.SparseArray;
 import android.util.SparseIntArray;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
+import android.view.ViewConfiguration;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -67,7 +69,7 @@ public class ScrollSlidingTextTabStrip extends HorizontalScrollView implements T
         default boolean canReorder(int page) {
             return false;
         }
-        /** The tab dragged after {@link #startReordering} is released. */
+        /** A tab is released after it was dragged, see {@link #setReorderingByHold}. */
         default void onReordered() {
 
         }
@@ -131,29 +133,82 @@ public class ScrollSlidingTextTabStrip extends HorizontalScrollView implements T
     private float touchX, dragStartX;
     private boolean reorderingByHold;
 
-    /** The held tab goes after the finger until it is released. */
-    public void startReordering(View tab) {
-        if (tab == null || tab.getParent() != tabsContainer || animatingIndicator) {
+    /** As the tabs of the folders of chats: all of them shake, one is dragged after a long press, and the others are scrolled as usual. */
+    public void setReorderingByHold(boolean reordering) {
+        if (reorderingByHold == reordering) {
             return;
         }
-        reorderingByHold = true;
-        dragging = tab;
-        dragStartX = touchX;
-        setReordering(true);
-        tabsContainer.getParent().requestDisallowInterceptTouchEvent(true);
-        AndroidUtilities.cancelRunOnUIThread(edgeScrollRunnable);
-        AndroidUtilities.runOnUIThread(edgeScrollRunnable, 16);
+        reorderingByHold = reordering;
+        if (!reordering) {
+            AndroidUtilities.cancelRunOnUIThread(holdRunnable);
+            releaseDragging();
+        }
+        setReordering(reordering);
     }
 
-    private void finishReordering() {
-        AndroidUtilities.cancelRunOnUIThread(edgeScrollRunnable);
-        if (reorderingByHold) {
-            reorderingByHold = false;
-            setReordering(false);
-            if (delegate != null) {
-                delegate.onReordered();
-            }
+    private View held;
+    private float heldX;
+    private final Runnable holdRunnable = this::liftHeld;
+
+    private void liftHeld() {
+        if (held == null || held.getParent() != tabsContainer) {
+            return;
         }
+        dragging = held;
+        dragStartX = touchX;
+        held = null;
+        tabsContainer.getParent().requestDisallowInterceptTouchEvent(true);
+        try {
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
+        } catch (Exception ignore) {}
+        startEdgeScroll();
+    }
+
+    /** @return true: the taps do nothing */
+    private boolean onHoldTouchEvent(MotionEvent ev, View tab) {
+        if (ev.getAction() == MotionEvent.ACTION_DOWN) {
+            releaseDragging();
+            held = tab;
+            heldX = ev.getRawX();
+            AndroidUtilities.cancelRunOnUIThread(holdRunnable);
+            AndroidUtilities.runOnUIThread(holdRunnable, ViewConfiguration.getLongPressTimeout());
+        } else if (ev.getAction() == MotionEvent.ACTION_MOVE) {
+            if (dragging != null) {
+                moveDragging();
+            } else if (Math.abs(ev.getRawX() - heldX) > AndroidUtilities.touchSlop) {
+                held = null;
+            }
+        } else if (ev.getAction() == MotionEvent.ACTION_UP || ev.getAction() == MotionEvent.ACTION_CANCEL) {
+            held = null;
+            AndroidUtilities.cancelRunOnUIThread(holdRunnable);
+            releaseDragging();
+        }
+        return true;
+    }
+
+    private void releaseDragging() {
+        AndroidUtilities.cancelRunOnUIThread(edgeScrollRunnable);
+        if (dragging == null) {
+            return;
+        }
+        dragging.animate()
+            .translationX(0)
+            .setDuration(320)
+            .setUpdateListener(a -> {
+                tabsContainer.invalidate();
+                invalidate();
+            })
+            .setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT)
+            .start();
+        dragging = null;
+        if (delegate != null) {
+            delegate.onReordered();
+        }
+    }
+
+    private void startEdgeScroll() {
+        AndroidUtilities.cancelRunOnUIThread(edgeScrollRunnable);
+        AndroidUtilities.runOnUIThread(edgeScrollRunnable, 16);
     }
 
     private final Runnable edgeScrollRunnable = new Runnable() {
@@ -342,6 +397,7 @@ public class ScrollSlidingTextTabStrip extends HorizontalScrollView implements T
             public boolean dispatchTouchEvent(MotionEvent ev) {
                 touchX = ev.getX();
                 if (delegate == null || !reordering) return super.dispatchTouchEvent(ev);
+                if (reorderingByHold) return onHoldTouchEvent(ev, find(ev.getX(), ev.getY()));
                 if (ev.getAction() == MotionEvent.ACTION_DOWN) {
                     dragging = find(ev.getX(), ev.getY());
                     if (dragging != null && getParent() != null) {
@@ -371,7 +427,6 @@ public class ScrollSlidingTextTabStrip extends HorizontalScrollView implements T
                             .start();
                     }
                     dragging = null;
-                    finishReordering();
                 } else if (ev.getAction() == MotionEvent.ACTION_CANCEL) {
 
                     if (dragging != null) {
@@ -387,7 +442,6 @@ public class ScrollSlidingTextTabStrip extends HorizontalScrollView implements T
                             .start();
                     }
                     dragging = null;
-                    finishReordering();
                 }
                 return dragging != null || super.dispatchTouchEvent(ev);
             }

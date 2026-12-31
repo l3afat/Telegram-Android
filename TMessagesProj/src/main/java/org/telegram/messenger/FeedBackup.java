@@ -3,8 +3,6 @@ package org.telegram.messenger;
 import android.content.SharedPreferences;
 import android.util.Base64;
 
-import androidx.annotation.Nullable;
-
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.telegram.tgnet.ConnectionsManager;
@@ -27,14 +25,22 @@ import java.util.HashSet;
  */
 public class FeedBackup extends BaseController {
 
-    private static final String KEY_AUTO = "backup_auto";
+    private static final String KEY_STATE = "backup_state";
     private static final String KEY_TIME = "backup_time";
+    private static final String KEY_THEMES = "backup_themes";
     private static final String KEY_HASH = "backup_hash";
 
+    /** After the installation: a copy may be there from before it. */
+    private static final int STATE_UNKNOWN = 0;
+    /** There is one, and the user has not said yet what to do with it: until then nothing takes its place. */
+    private static final int STATE_FOUND = 1;
+    private static final int STATE_READY = 2;
+
     private static final int VERSION = 1;
-    private static final int PERIOD = 24 * 60 * 60;
+    private static final int PERIOD = 6 * 60 * 60;
     private static final int FIRST_CHECK_DELAY = 15_000;
     private static final int CHECK_PERIOD = 30 * 60 * 1000;
+    private static final int MAX_FIND_FAILURES = 3;
     private static final int MAX_FILE_SIZE = 64 * 1024 * 1024;
     private static final int CHANNELS_LIMIT = 100;
 
@@ -56,6 +62,9 @@ public class FeedBackup extends BaseController {
     private final FeedController controller;
     private final FeedBackupStorage storage;
     private boolean saving;
+    private boolean finding;
+    private int findFailures;
+    private boolean asked;
     private int session;
     private int restoreId;
 
@@ -73,24 +82,21 @@ public class FeedBackup extends BaseController {
     void clear() {
         session++;
         saving = false;
+        finding = false;
+        findFailures = 0;
+        asked = false;
     }
 
     // saving
 
-    public boolean isAutomatic() {
-        return getPreferences().getBoolean(KEY_AUTO, true);
-    }
-
-    public void setAutomatic(boolean automatic) {
-        getPreferences().edit().putBoolean(KEY_AUTO, automatic).apply();
-        if (automatic) {
-            startChecking();
-        }
-    }
-
-    /** 0 if there were none. */
+    /** Of the last copy, 0 if there is none. */
     public int getLastTime() {
         return getPreferences().getInt(KEY_TIME, 0);
+    }
+
+    /** In the last copy, -1 if it is not known: the copy was made by an older version. */
+    public int getLastThemesCount() {
+        return getPreferences().getInt(KEY_THEMES, -1);
     }
 
     private final Runnable checkRunnable = this::check;
@@ -104,12 +110,18 @@ public class FeedBackup extends BaseController {
         AndroidUtilities.cancelRunOnUIThread(checkRunnable);
     }
 
-    /** Once a day, if something has changed. Without themes there is nothing to save, and the last copy must stay. */
+    /** Every six hours, if something has changed. Without themes there is nothing to save, and the last copy must stay. */
     private void check() {
         AndroidUtilities.cancelRunOnUIThread(checkRunnable);
         AndroidUtilities.runOnUIThread(checkRunnable, CHECK_PERIOD);
-        if (!isAutomatic() || saving || UserConfig.selectedAccount != currentAccount || !getUserConfig().isClientActivated() || controller.getOwnFolders().isEmpty() ||
-                getConnectionsManager().getConnectionState() != ConnectionsManager.ConnectionStateConnected ||
+        if (saving || UserConfig.selectedAccount != currentAccount || !getUserConfig().isClientActivated()) {
+            return;
+        }
+        if (getState() != STATE_READY) {
+            find();
+            return;
+        }
+        if (controller.getOwnFolders().isEmpty() || getConnectionsManager().getConnectionState() != ConnectionsManager.ConnectionStateConnected ||
                 Math.abs(getConnectionsManager().getCurrentTime() - getLastTime()) < PERIOD) {
             return;
         }
@@ -121,19 +133,14 @@ public class FeedBackup extends BaseController {
             FileLog.e(e);
             return;
         }
-        save(null);
+        save();
     }
 
     private static String getHash(JSONObject json) {
         return Utilities.MD5(json.toString());
     }
 
-    public void save(@Nullable Utilities.Callback<Boolean> done) {
-        final Utilities.Callback<Boolean> onDone = done != null ? done : success -> {};
-        if (saving) {
-            onDone.run(false);
-            return;
-        }
+    private void save() {
         final JSONObject json;
         final String hash;
         final int time = getConnectionsManager().getCurrentTime();
@@ -154,7 +161,6 @@ public class FeedBackup extends BaseController {
             }
         } catch (Exception e) {
             FileLog.e(e);
-            onDone.run(false);
             return;
         }
         saving = true;
@@ -188,19 +194,18 @@ public class FeedBackup extends BaseController {
                     } else if (saveSession == session) {
                         saving = false;
                     }
-                    onDone.run(false);
                     return;
                 }
-                storage.save(result, themesCount, success -> {
+                storage.save(result, success -> {
                     result.delete();
                     if (saveSession != session) {
                         return;
                     }
                     saving = false;
                     if (success) {
-                        getPreferences().edit().putInt(KEY_TIME, time).putString(KEY_HASH, hash).apply();
+                        getPreferences().edit().putInt(KEY_TIME, time).putInt(KEY_THEMES, themesCount).putString(KEY_HASH, hash).apply();
+                        getNotificationCenter().postNotificationName(NotificationCenter.feedBackupUpdated);
                     }
-                    onDone.run(success);
                 });
             });
         });
@@ -221,14 +226,77 @@ public class FeedBackup extends BaseController {
         return result.toByteArray();
     }
 
+    // a copy from before the installation
+
+    private int getState() {
+        return getPreferences().getInt(KEY_STATE, getLastTime() != 0 ? STATE_READY : STATE_UNKNOWN);
+    }
+
+    private void setState(int state) {
+        getPreferences().edit().putInt(KEY_STATE, state).apply();
+        getNotificationCenter().postNotificationName(NotificationCenter.feedBackupUpdated);
+    }
+
+    /** Looks for the copy if it was not done yet. */
+    public void find() {
+        if (finding || getState() != STATE_UNKNOWN || !getUserConfig().isClientActivated()) {
+            return;
+        }
+        finding = true;
+        final int findSession = session;
+        loadLast((content, found) -> {
+            if (findSession != session) {
+                return;
+            }
+            finding = false;
+            if (getState() != STATE_UNKNOWN) {
+                return;
+            }
+            if (content != null) {
+                getPreferences().edit().putInt(KEY_TIME, content.date).putInt(KEY_THEMES, content.themesCount).apply();
+                setState(STATE_FOUND);
+            } else if (found != null && (!found || ++findFailures >= MAX_FIND_FAILURES)) {
+                // none, or it can't be read: it stays where it is, the next one is saved beside it
+                setState(STATE_READY);
+                startChecking();
+            }
+        });
+    }
+
+    /** @return true once after each start of the app, until the user has decided */
+    public boolean needAsk() {
+        if (asked || getState() != STATE_FOUND) {
+            return false;
+        }
+        asked = true;
+        return true;
+    }
+
+    /** The user does not need the found copy: it stays where it is, the next one is saved beside it. */
+    public void decline() {
+        if (getState() == STATE_FOUND) {
+            setState(STATE_READY);
+            startChecking();
+        }
+    }
+
     // loading
 
-    public void list(Utilities.Callback<ArrayList<FeedBackupStorage.Copy>> done) {
-        storage.list(done);
+    /** Gives the newest copy, or null; the second is whether there is any, null if it is not known. */
+    public void loadLast(Utilities.Callback2<Content, Boolean> done) {
+        storage.list(copies -> {
+            if (copies == null) {
+                done.run(null, null);
+            } else if (copies.isEmpty()) {
+                done.run(null, false);
+            } else {
+                load(copies.get(0), content -> done.run(content, true));
+            }
+        });
     }
 
     /** Null if the copy could not be loaded or read. */
-    public void load(FeedBackupStorage.Copy copy, Utilities.Callback<Content> done) {
+    private void load(FeedBackupStorage.Copy copy, Utilities.Callback<Content> done) {
         storage.load(copy, file -> {
             if (file == null) {
                 done.run(null);
@@ -251,10 +319,10 @@ public class FeedBackup extends BaseController {
     }
 
     /**
-     * @param replace the themes of the copy take the place of the present ones, otherwise they are added to them
+     * The themes of the copy take the place of the present ones.
      * @param done the number of the channels that are left out, as the user is not subscribed to them; -1 if nothing was changed
      */
-    public void restore(Content content, boolean replace, Utilities.Callback<Integer> done) {
+    public void restore(Content content, Utilities.Callback<Integer> done) {
         final int restoreSession = session;
         final int currentRestore = ++restoreId;
         final ArrayList<TLRPC.InputChannel> toRequest = new ArrayList<>();
@@ -282,20 +350,19 @@ public class FeedBackup extends BaseController {
                 done.run(-1);
                 return;
             }
-            final Integer skipped = controller.importThemes(content.json, replace);
+            final Integer skipped = controller.importThemes(content.json);
             if (skipped == null) {
                 done.run(-1);
                 return;
             }
             storage.onUsed(content.copy);
-            if (replace) {
-                // the copy is not made anew until the user changes something: it may know channels that were left out
-                try {
-                    getPreferences().edit().putInt(KEY_TIME, content.date).putString(KEY_HASH, getHash(controller.exportThemes())).apply();
-                } catch (Exception e) {
-                    FileLog.e(e);
-                }
+            // the copy is not made anew until the user changes something: it may know channels that were left out
+            try {
+                getPreferences().edit().putInt(KEY_TIME, content.date).putInt(KEY_THEMES, content.themesCount).putString(KEY_HASH, getHash(controller.exportThemes())).apply();
+            } catch (Exception e) {
+                FileLog.e(e);
             }
+            setState(STATE_READY);
             done.run(skipped);
         });
     }
